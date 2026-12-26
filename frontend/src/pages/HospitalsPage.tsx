@@ -1,32 +1,69 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Hospital as HospIcon, CheckCircle2, XCircle, Star, RefreshCw, AlertTriangle } from 'lucide-react';
-import { SectionHeader, SeverityBadge, StatusPill } from '@/components/ui/Primitives';
-import { api, formatRelativeTime } from '@/services/api';
+import { useSearchParams } from 'react-router-dom';
+import { CheckCircle2, ChevronDown, XCircle } from 'lucide-react';
+import { EmergencyMap } from '@/components/EmergencyMap';
+import { api, formatETA } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
-import type { Hospital, HospitalRecommendation } from '@/types';
+import type { Hospital, HospitalRecommendation, Incident, NearbyUnverifiedFacility } from '@/types';
 
 export const HospitalsPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
   const [requests, setRequests] = useState<any[]>([]);
   const [recs, setRecs] = useState<HospitalRecommendation[]>([]);
-  const [recSeverity, setRecSeverity] = useState('Critical');
+  const [nearby, setNearby] = useState<NearbyUnverifiedFacility[]>([]);
+  const [refCoords, setRefCoords] = useState<{ lat: number; lng: number; label: string } | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [manageExpanded, setManageExpanded] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
   const [editing, setEditing] = useState<Hospital | null>(null);
   const { addToast } = useAppStore();
 
   const load = useCallback(async () => {
     try {
-      const [hRes, rRes, recRes] = await Promise.all([
+      const [hRes, rRes, incRes] = await Promise.all([
         api.get('/hospitals'),
         api.get('/hospitals/requests'),
-        api.post('/hospitals/recommend', { latitude: 12.9010, longitude: 80.2279, severity: recSeverity }),
+        api.get('/incidents?limit=25'),
       ]);
       setHospitals(hRes.data.items || []);
       setRequests(rRes.data.items || []);
+
+      // Determine reference coordinates: query params > latest live Android GPS > Chennai demo center
+      const qLat = Number(searchParams.get('lat'));
+      const qLng = Number(searchParams.get('lng'));
+      const incItems: Incident[] = incRes.data.items || [];
+      const latestLive = incItems.find(
+        (i) =>
+          i.has_valid_location !== false &&
+          i.latitude !== null &&
+          i.longitude !== null &&
+          ((i.transmission_method || '').toLowerCase().includes('android') ||
+            (i.transmission_method || '').toLowerCase().includes('p2p') ||
+            i.corridor === 'Android Field Demo')
+      );
+
+      let lat = 12.901;
+      let lng = 80.2279;
+      let label = 'Chennai demo corridor';
+      if (Number.isFinite(qLat) && Number.isFinite(qLng) && qLat !== 0 && qLng !== 0) {
+        lat = qLat;
+        lng = qLng;
+        label = `Near ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      } else if (latestLive && latestLive.latitude !== null && latestLive.longitude !== null) {
+        lat = latestLive.latitude;
+        lng = latestLive.longitude;
+        label = latestLive.location_name;
+      }
+      setRefCoords({ lat, lng, label });
+
+      const recRes = await api.post('/hospitals/recommend', { latitude: lat, longitude: lng, severity: 'Severe' });
       setRecs(recRes.data.recommendations || []);
+      setNearby(recRes.data.nearby_unverified_facilities || []);
     } catch (err: any) {
       addToast('Failed to load hospitals', err.message, 'error');
     }
-  }, [recSeverity, addToast]);
+  }, [searchParams, addToast]);
 
   useEffect(() => {
     load();
@@ -34,15 +71,16 @@ export const HospitalsPage: React.FC = () => {
 
   const handleDecision = async (reqId: string, action: 'accept' | 'decline') => {
     try {
-      const payload = action === 'decline'
-        ? { request_id: reqId, rejection_reason: 'ICU trauma bay temporarily occupied (Demo).' }
-        : { request_id: reqId };
+      const payload =
+        action === 'decline'
+          ? { request_id: reqId, rejection_reason: 'ICU trauma bay occupied (Demo).' }
+          : { request_id: reqId };
       const { data } = await api.post(`/hospitals/${action}`, payload);
-      if (action === 'accept') {
-        addToast('Pre-Alert Accepted', 'ED & trauma team confirmed. Dispatcher notified.', 'success');
-      } else {
-        addToast('Pre-Alert Declined', `Dispatcher notified with ${data.alternatives?.eligible_count ?? 0} alternatives.`, 'warning');
-      }
+      addToast(
+        action === 'accept' ? 'Pre-Alert Accepted' : 'Pre-Alert Declined',
+        action === 'accept' ? 'Dispatcher notified.' : `${data.alternatives?.eligible_count ?? 0} alternatives available.`,
+        action === 'accept' ? 'success' : 'warning'
+      );
       await load();
     } catch (err: any) {
       addToast('Action failed', err.message, 'error');
@@ -57,7 +95,7 @@ export const HospitalsPage: React.FC = () => {
         icu_available: h.icu_available,
         trauma_team_ready: h.trauma_team_ready,
       });
-      addToast('Capacity Updated', `${h.name} availability saved.`, 'success');
+      addToast('Capacity Updated (DEMO)', h.name, 'success');
       setEditing(null);
       await load();
     } catch (err: any) {
@@ -67,187 +105,211 @@ export const HospitalsPage: React.FC = () => {
 
   const pendingReqs = requests.filter((r) => r.status === 'pending');
 
-  return (
-    <div className="space-y-5">
-      <SectionHeader
-        title="Hospital Network & Pre-Alert Console"
-        subtitle="Fictional Chennai hospitals with synthetic capacity data. Filtered by trauma eligibility BEFORE ranking by ETA."
-        right={
-          <button onClick={load} className="inline-flex items-center gap-1.5 rounded-xl border bg-[var(--rn-card)] px-3 py-1.5 text-xs text-[var(--rn-muted)]">
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
-          </button>
-        }
-      />
+  // Show real nearby OSM facilities when available; show fictional Chennai demo capacity ONLY in Demo Mode.
+  const hasOsmNearby = nearby.length > 0;
+  const showingDemoView = demoMode || !hasOsmNearby;
+  const demoList = recs.length > 0
+    ? recs.map((r) => ({
+        id: r.hospital_id,
+        name: r.name.replace(' (Demo)', ''),
+        distance: `${r.distance_km.toFixed(1)} km`,
+        meta: `${r.trauma_level} • DEMO DATA`,
+      }))
+    : hospitals.map((h) => ({
+        id: h.id,
+        name: h.name.replace(' (Demo)', ''),
+        distance: 'Chennai',
+        meta: `${h.trauma_level} • Beds ${h.available_beds}/${h.total_beds} • DEMO DATA`,
+      }));
+  const displayedFacilities = showingDemoView
+    ? (showAll ? demoList : demoList.slice(0, 3))
+    : (showAll ? nearby : nearby.slice(0, 3)).map((f) => ({
+        id: f.facility_id,
+        name: f.name,
+        distance: `${f.distance_km.toFixed(1)} km`,
+        meta: `${f.address} • Capabilities unverified`,
+      }));
+  const totalCount = showingDemoView ? demoList.length : nearby.length;
 
-      {/* Incoming Pre-Alerts Queue */}
-      <div className="rn-card p-4">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="text-sm font-semibold">Incoming Emergency Pre-Alerts ({pendingReqs.length} Pending)</h2>
-          <span className="text-[10px] text-[var(--rn-muted)]">Hospital Admin Action Panel</span>
+  return (
+    <div className="space-y-5 max-w-6xl">
+      {/* Header matching Reference #4 */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-[#0B1835]">
+            Nearby facilities
+          </h1>
+          <p className="text-sm text-[#475569] mt-0.5">
+            {showingDemoView && hasOsmNearby ? 'Chennai demo corridor (synthetic)' : refCoords?.label || 'Loading region...'}
+          </p>
         </div>
-        {pendingReqs.length === 0 ? (
-          <div className="text-xs text-[var(--rn-muted)] py-4 text-center">No pending pre-alerts. Send one from Active Incidents or Accident Simulator.</div>
-        ) : (
-          <div className="grid md:grid-cols-2 gap-3">
-            {pendingReqs.map((req) => (
-              <div key={req.id} className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-mono font-bold text-amber-300">{req.patient_ref} ({req.incident_code})</span>
-                  <SeverityBadge severity={req.severity} />
-                </div>
-                <div className="font-medium">{req.hospital_name}</div>
-                <div className="text-[11px] text-[var(--rn-muted)]">{req.location_name} · ETA ~{Math.round(req.eta_minutes)} min ({req.distance_km} km)</div>
-                <div className="text-[10px] text-cyan-300">{req.recommendation_reason}</div>
-                <div className="flex gap-2 pt-1">
-                  <button
-                    onClick={() => handleDecision(req.id, 'accept')}
-                    className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 py-1.5 font-semibold text-white hover:bg-emerald-500"
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Accept Emergency
-                  </button>
-                  <button
-                    onClick={() => handleDecision(req.id, 'decline')}
-                    className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-red-500/40 text-red-400 py-1.5 font-semibold hover:bg-red-500/10"
-                  >
-                    <XCircle className="h-3.5 w-3.5" /> Decline (Trigger Alt)
-                  </button>
-                </div>
+        <div className="flex flex-wrap items-center gap-3">
+          {hasOsmNearby && (
+            <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] p-0.5 text-xs font-bold">
+              <button
+                onClick={() => { setDemoMode(false); setShowAll(false); }}
+                className={`rounded-md px-3 py-1 transition-colors ${
+                  !demoMode ? 'bg-[#081B3D] text-white' : 'text-[#475569] hover:text-[#0B1835]'
+                }`}
+              >
+                Live nearby
+              </button>
+              <button
+                onClick={() => { setDemoMode(true); setShowAll(false); }}
+                className={`rounded-md px-3 py-1 transition-colors ${
+                  demoMode ? 'bg-[#081B3D] text-white' : 'text-[#475569] hover:text-[#0B1835]'
+                }`}
+              >
+                Demo mode
+              </button>
+            </div>
+          )}
+          <span className="text-xs font-semibold text-[#475569]">
+            {showingDemoView ? 'Demo mode • Fictional Chennai capacity' : 'Locations only • Capabilities unverified'}
+          </span>
+        </div>
+      </div>
+
+      {/* Main Split: Left Light Map | Right Nearest 3 List */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-7">
+          <EmergencyMap
+            incidents={[]}
+            hospitals={showingDemoView ? hospitals : []}
+            nearbyFacilities={showingDemoView ? [] : nearby}
+            ambulances={[]}
+            height="380px"
+            zoomOverride={12}
+            showDemoMarkers={showingDemoView}
+          />
+        </div>
+
+        <div className="lg:col-span-5 divide-y divide-[#E2E8F0]">
+          {displayedFacilities.map((item) => (
+            <div key={item.id} className="py-5 first:pt-2 flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-base font-extrabold text-[#0B1835] leading-snug">{item.name}</div>
+                <div className="text-xs text-[#475569] mt-0.5 truncate">{item.meta}</div>
               </div>
-            ))}
+              <span className="text-sm font-semibold text-[#0B1835] whitespace-nowrap shrink-0">
+                {item.distance}
+              </span>
+            </div>
+          ))}
+
+          {totalCount === 0 && (
+            <div className="py-8 text-sm text-[#475569]">
+              {showingDemoView
+                ? 'No eligible Chennai demo hospitals matched this location.'
+                : 'No facilities loaded for this region yet.'}
+            </div>
+          )}
+
+          {totalCount > 3 && (
+            <div className="pt-4">
+              <button
+                onClick={() => setShowAll((v) => !v)}
+                className="rounded-lg border border-[#081B3D] px-4 py-2 text-xs font-bold text-[#081B3D] hover:bg-[#F5F7FA]"
+              >
+                {showAll ? 'Show top 3' : `View all (${totalCount})`}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Fictional Hospital Capacity & Pre-Alerts: EXCLUSIVELY visible inside Demo Mode */}
+      {showingDemoView && (
+      <div className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden">
+        <button
+          onClick={() => setManageExpanded((v) => !v)}
+          className="w-full px-5 py-3.5 flex items-center justify-between text-sm font-bold text-[#0B1835] hover:bg-[#F5F7FA]"
+        >
+          <span>Demo pre-alerts ({pendingReqs.length}) &amp; synthetic capacity controls</span>
+          <ChevronDown className={`h-4 w-4 text-[#475569] transition-transform ${manageExpanded ? 'rotate-180' : ''}`} />
+        </button>
+
+        {manageExpanded && (
+          <div className="border-t border-[#E2E8F0] p-5 space-y-5 text-xs">
+            {/* Pending Pre-Alerts */}
+            <div className="space-y-2">
+              <div className="font-bold text-[#0B1835]">Incoming pre-alerts (Demo)</div>
+              {pendingReqs.length === 0 ? (
+                <div className="text-[#64748B]">No pending pre-alerts.</div>
+              ) : (
+                <div className="grid sm:grid-cols-2 gap-3">
+                  {pendingReqs.map((req) => (
+                    <div key={req.id} className="rounded-xl border border-[#FF7300]/30 bg-[#FFF0E5]/50 p-3 space-y-2">
+                      <div className="font-bold text-[#0B1835]">{req.patient_ref} • {req.hospital_name}</div>
+                      <div className="text-[#475569]">ETA ~{formatETA(req.eta_minutes)} ({req.distance_km} km)</div>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleDecision(req.id, 'accept')}
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-[#009D83] py-1.5 font-bold text-white"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Accept
+                        </button>
+                        <button
+                          onClick={() => handleDecision(req.id, 'decline')}
+                          className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-[#DC1019]/40 text-[#DC1019] py-1.5 font-bold"
+                        >
+                          <XCircle className="h-3.5 w-3.5" /> Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Synthetic Capacity Cards */}
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {hospitals.map((h) => {
+                const isEdit = editing?.id === h.id;
+                const current = isEdit ? editing : h;
+                return (
+                  <div key={h.id} className="rounded-xl border border-[#E2E8F0] bg-[#F5F7FA] p-3 space-y-2">
+                    <div className="font-bold text-[#0B1835]">{h.name}</div>
+                    <div className="text-[#475569]">{h.trauma_level} • {h.ed_status}</div>
+                    {isEdit ? (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="number"
+                            min={0}
+                            value={current.available_beds}
+                            onChange={(e) => setEditing({ ...current, available_beds: Number(e.target.value) })}
+                            className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            placeholder="Beds"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={current.icu_available}
+                            onChange={(e) => setEditing({ ...current, icu_available: Number(e.target.value) })}
+                            className="rounded border border-[#CBD5E1] bg-white px-2 py-1"
+                            placeholder="ICU"
+                          />
+                        </div>
+                        <div className="flex gap-2">
+                          <button onClick={() => handleSaveCapacity(current)} className="flex-1 rounded-lg bg-[#009D83] py-1 font-bold text-white">Save</button>
+                          <button onClick={() => setEditing(null)} className="flex-1 rounded-lg border border-[#CBD5E1] py-1">Cancel</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between">
+                        <span>Beds {h.available_beds}/{h.total_beds} • ICU {h.icu_available}/{h.icu_total}</span>
+                        <button onClick={() => setEditing(h)} className="text-[#FF7300] font-bold hover:underline">Edit</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
-
-      {/* Smart Hospital Recommendation Comparison Table */}
-      <div className="rn-card overflow-hidden">
-        <div className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold">Ranked Hospital Recommendation Comparison</h2>
-            <p className="text-[10px] text-[var(--rn-muted)]">Reference crash site: OMR Sholinganallur (12.9010, 80.2279) · Top 3 eligible highlighted</p>
-          </div>
-          <select
-            value={recSeverity}
-            onChange={(e) => setRecSeverity(e.target.value)}
-            className="rounded-lg border bg-[var(--rn-bg)] px-2.5 py-1 text-xs"
-          >
-            <option value="Critical">Critical Trauma</option>
-            <option value="Severe">Severe Trauma</option>
-            <option value="Moderate">Moderate Trauma</option>
-            <option value="Minor">Minor Injury</option>
-          </select>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="bg-[var(--rn-surface)] border-b text-left text-[var(--rn-muted)]">
-              <tr>
-                <th className="px-3 py-2.5">Rank</th>
-                <th className="px-3 py-2.5">Hospital Name</th>
-                <th className="px-3 py-2.5">Distance / ETA</th>
-                <th className="px-3 py-2.5">Trauma</th>
-                <th className="px-3 py-2.5">Beds / ICU</th>
-                <th className="px-3 py-2.5">Specialists</th>
-                <th className="px-3 py-2.5">Recommendation Reason</th>
-                <th className="px-3 py-2.5">Updated</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {recs.map((r) => (
-                <tr key={r.hospital_id} className={r.is_top_three ? 'bg-emerald-500/5' : !r.is_eligible ? 'opacity-65' : ''}>
-                  <td className="px-3 py-2.5 font-mono font-bold">
-                    {r.is_top_three ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-400">
-                        <Star className="h-3 w-3 fill-emerald-400" /> #{r.recommendation_rank}
-                      </span>
-                    ) : r.recommendation_rank ? `#${r.recommendation_rank}` : (
-                      <span className="text-red-400"><AlertTriangle className="h-3.5 w-3.5" /></span>
-                    )}
-                  </td>
-                  <td className="px-3 py-2.5 font-medium">{r.name}</td>
-                  <td className="px-3 py-2.5 font-mono">{r.distance_km} km / ~{Math.round(r.eta_minutes)}m</td>
-                  <td className="px-3 py-2.5">{r.trauma_level}</td>
-                  <td className="px-3 py-2.5 font-mono">{r.available_beds} / {r.icu_available}</td>
-                  <td className="px-3 py-2.5 text-[11px] text-[var(--rn-muted)]">{r.specialists_summary}</td>
-                  <td className="px-3 py-2.5 text-[11px] max-w-[260px] text-[var(--rn-muted)]">{r.recommendation_reason}</td>
-                  <td className="px-3 py-2.5 text-[10px] text-[var(--rn-muted)] whitespace-nowrap">{formatRelativeTime(r.availability_updated_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Live Capacity Management Cards */}
-      <div>
-        <h2 className="text-sm font-semibold mb-3">Hospital Capacity Management (Click to Edit Synthetic Status)</h2>
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {hospitals.map((h) => {
-            const isEdit = editing?.id === h.id;
-            const current = isEdit ? editing : h;
-            return (
-              <div key={h.id} className="rn-card p-4 space-y-2.5 text-xs">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-[var(--rn-text)] flex items-center gap-1.5">
-                      <HospIcon className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                      {h.name}
-                    </div>
-                    <div className="text-[10px] text-[var(--rn-muted)] mt-0.5">{h.trauma_level} · {h.corridor}</div>
-                  </div>
-                  <StatusPill status={h.ed_status} />
-                </div>
-
-                {isEdit ? (
-                  <div className="space-y-2 pt-2 border-t">
-                    <select
-                      value={current.ed_status}
-                      onChange={(e) => setEditing({ ...current, ed_status: e.target.value })}
-                      className="w-full rounded-lg border bg-[var(--rn-bg)] px-2 py-1 text-xs"
-                    >
-                      <option value="Accepting">Accepting</option>
-                      <option value="Limited">Limited</option>
-                      <option value="Diverting">Diverting</option>
-                      <option value="Unavailable">Unavailable</option>
-                    </select>
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="text-[10px] text-[var(--rn-muted)]">
-                        Beds
-                        <input
-                          type="number"
-                          min={0}
-                          value={current.available_beds}
-                          onChange={(e) => setEditing({ ...current, available_beds: Number(e.target.value) })}
-                          className="mt-0.5 w-full rounded-lg border bg-[var(--rn-bg)] px-2 py-1 text-xs"
-                        />
-                      </label>
-                      <label className="text-[10px] text-[var(--rn-muted)]">
-                        ICU
-                        <input
-                          type="number"
-                          min={0}
-                          value={current.icu_available}
-                          onChange={(e) => setEditing({ ...current, icu_available: Number(e.target.value) })}
-                          className="mt-0.5 w-full rounded-lg border bg-[var(--rn-bg)] px-2 py-1 text-xs"
-                        />
-                      </label>
-                    </div>
-                    <div className="flex gap-2">
-                      <button onClick={() => handleSaveCapacity(current)} className="flex-1 rounded-lg bg-emerald-600 py-1 font-semibold text-white">Save</button>
-                      <button onClick={() => setEditing(null)} className="flex-1 rounded-lg border py-1">Cancel</button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between pt-2 border-t text-[11px]">
-                    <span className="text-[var(--rn-muted)]">
-                      Beds <b className="text-[var(--rn-text)] font-mono">{h.available_beds}/{h.total_beds}</b> · ICU <b className="text-[var(--rn-text)] font-mono">{h.icu_available}/{h.icu_total}</b>
-                    </span>
-                    <button onClick={() => setEditing(h)} className="text-cyan-400 hover:underline font-medium">Update</button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      )}
     </div>
   );
 };

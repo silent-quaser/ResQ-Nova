@@ -7,14 +7,10 @@ interface LogoProps {
 }
 
 /**
- * Original ResQ-Nova SVG logo combining:
- * 1. Protective shield outer contour
- * 2. Location pin inner silhouette
- * 3. Stylized highway / road taper
- * 4. Emergency heartbeat (ECG) pulse line
+ * Geometric ResQ-Nova team fox head logo matching the redesigned Android app.
  */
 export const ResQNovaLogo: React.FC<LogoProps> = ({
-  size = 36,
+  size = 34,
   showWordmark = false,
   subtitle,
 }) => {
@@ -29,45 +25,22 @@ export const ResQNovaLogo: React.FC<LogoProps> = ({
         aria-label="ResQ-Nova logo"
         className="shrink-0"
       >
-        {/* Protective shield */}
-        <path
-          d="M32 4L55 12.5V29.5C55 44.2 44.8 55.6 32 60C19.2 55.6 9 44.2 9 29.5V12.5L32 4Z"
-          fill="#172033"
-          stroke="#2563EB"
-          strokeWidth="3"
-          strokeLinejoin="round"
-        />
-        {/* Inner location pin silhouette */}
-        <path
-          d="M32 13C24.8 13 19 18.8 19 26C19 35.1 32 49 32 49C32 49 45 35.1 45 26C45 18.8 39.2 13 32 13Z"
-          fill="#0B1220"
-          stroke="#06B6D4"
-          strokeWidth="2.2"
-        />
-        {/* Road taper inside pin */}
-        <path
-          d="M27.5 41L30.2 31H33.8L36.5 41H27.5Z"
-          fill="#1E293B"
-          stroke="#475569"
-          strokeWidth="0.9"
-        />
-        <path d="M32 33V35.2M32 37.3V39.6" stroke="#94A3B8" strokeWidth="1.2" strokeLinecap="round" />
-        {/* Heartbeat pulse line */}
-        <path
-          d="M15 26H24L27.2 19.5L31.4 31L35.4 21.5L38.4 26H49"
-          stroke="#EF4444"
-          strokeWidth="2.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
+        <path d="M8 6L23 20L32 23L32 56L12 37L8 6Z" fill="#FF7300" />
+        <path d="M56 6L41 20L32 23L32 56L52 37L56 6Z" fill="#FF7300" />
+        <path d="M23 20L32 17L41 20L32 55L23 20Z" fill="#FF8F2B" />
+        <path d="M11 12L19 21L13 28L11 12Z" fill="#081B3D" />
+        <path d="M53 12L45 21L51 28L53 12Z" fill="#081B3D" />
+        <circle cx="22.5" cy="34" r="2.8" fill="#081B3D" />
+        <circle cx="41.5" cy="34" r="2.8" fill="#081B3D" />
+        <path d="M27.5 49H36.5L32 57L27.5 49Z" fill="#081B3D" />
       </svg>
       {showWordmark && (
         <div className="leading-tight">
-          <div className="font-bold tracking-tight text-base text-[var(--rn-text)]">
-            ResQ<span className="text-[#06B6D4]">-Nova</span>
+          <div className="font-extrabold tracking-tight text-lg text-[#081B3D]">
+            ResQ-Nova
           </div>
           {subtitle && (
-            <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--rn-muted)]">
+            <div className="text-[11px] font-medium text-[#475569]">
               {subtitle}
             </div>
           )}

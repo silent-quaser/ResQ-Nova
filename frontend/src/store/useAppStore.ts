@@ -40,12 +40,8 @@ interface AppState {
   dismissToast: (id: string) => void;
 }
 
-const storedTheme = (localStorage.getItem('rn_theme') as 'dark' | 'light') || 'dark';
-if (storedTheme === 'dark') {
-  document.documentElement.classList.add('dark');
-} else {
-  document.documentElement.classList.remove('dark');
-}
+const storedTheme = (localStorage.getItem('rn_theme') as 'dark' | 'light') || 'light';
+document.documentElement.classList.remove('dark');
 
 export const useAppStore = create<AppState>((set, get) => ({
   user: (() => {

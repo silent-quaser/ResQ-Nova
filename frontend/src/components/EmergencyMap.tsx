@@ -1,22 +1,40 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, Tooltip, useMap } from 'react-leaflet';
 import L from 'leaflet';
-import { Maximize2, Minimize2, Crosshair, Layers } from 'lucide-react';
 import type { Ambulance, Hospital, Incident, NearbyUnverifiedFacility } from '@/types';
-import { formatETA } from '@/services/api';
-import { SeverityBadge } from './ui/Primitives';
+import { formatAlertTypeLabel, formatETA, formatIST } from '@/services/api';
+import {
+  clusterIncidents,
+  DEMO_AMBULANCE_RADIUS_KM,
+  polylineLengthKm,
+} from '@/utils/dispatch';
 
-const CHENNAI_CENTER: [number, number] = [12.95, 80.14];
+const DEFAULT_CENTER: [number, number] = [12.95, 80.14];
 
-function createDivIcon(color: string, label: string, pulse = false) {
+function createSosPinIcon(count = 1) {
+  const label = count > 1 ? `SOS ×${count}` : 'SOS';
+  const width = count > 1 ? 66 : 44;
   return L.divIcon({
-    className: 'rn-custom-marker',
+    className: 'rn-sos-pin',
     html: `
-      <div style="position:relative;display:flex;align-items:center;justify-content:center;width:28px;height:28px;">
-        ${pulse ? `<span style="position:absolute;inset:-4px;border-radius:9999px;background:${color};opacity:0.35;" class="animate-pulse-ring"></span>` : ''}
-        <div style="width:24px;height:24px;border-radius:9999px;background:${color};border:2px solid #F8FAFC;color:#fff;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(0,0,0,0.45);">
+      <div style="position:relative;display:flex;flex-direction:column;align-items:center;">
+        <div style="background:#DC1019;color:#FFFFFF;font-size:11px;font-weight:800;padding:4px 9px;border-radius:9999px;border:2px solid #FFFFFF;box-shadow:0 4px 12px rgba(220,16,25,0.4);letter-spacing:0.4px;white-space:nowrap;">
           ${label}
         </div>
+        <div style="width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-top:7px solid #DC1019;margin-top:-1px;"></div>
+      </div>`,
+    iconSize: [width, 34],
+    iconAnchor: [width / 2, 34],
+    popupAnchor: [0, -30],
+  });
+}
+
+function createPinIcon(color: string, label: string) {
+  return L.divIcon({
+    className: 'rn-custom-pin',
+    html: `
+      <div style="width:28px;height:28px;border-radius:9999px;background:${color};border:2px solid #FFFFFF;color:#FFFFFF;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(8,27,61,0.22);">
+        ${label}
       </div>`,
     iconSize: [28, 28],
     iconAnchor: [14, 14],
@@ -24,11 +42,19 @@ function createDivIcon(color: string, label: string, pulse = false) {
   });
 }
 
-const MapController: React.FC<{ center: [number, number]; zoom?: number }> = ({ center, zoom = 11 }) => {
+const MapController: React.FC<{ center: [number, number]; zoom: number; viewKey: string }> = ({
+  center,
+  zoom,
+  viewKey,
+}) => {
   const map = useMap();
+  const prevKey = useRef<string>('');
   useEffect(() => {
-    map.setView(center, zoom, { animate: false });
-  }, [center, zoom, map]);
+    if (viewKey && prevKey.current !== viewKey) {
+      prevKey.current = viewKey;
+      map.setView(center, zoom, { animate: false });
+    }
+  }, [center, zoom, viewKey, map]);
   return null;
 };
 
@@ -40,6 +66,9 @@ interface EmergencyMapProps {
   selectedIncidentId?: string | null;
   onSelectIncident?: (inc: Incident) => void;
   height?: string;
+  zoomOverride?: number;
+  showDemoMarkers?: boolean;
+  routeOverride?: [number, number][];
 }
 
 export const EmergencyMap: React.FC<EmergencyMapProps> = ({
@@ -50,292 +79,223 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
   selectedIncidentId,
   onSelectIncident,
   height = '470px',
+  zoomOverride,
+  showDemoMarkers = true,
+  routeOverride,
 }) => {
-  const [severityFilter, setSeverityFilter] = useState<string>('All');
-  const [fullscreen, setFullscreen] = useState(false);
-  const [center, setCenter] = useState<[number, number]>(CHENNAI_CENTER);
-  const [showFallback, setShowFallback] = useState(false);
-  const [tileErrors, setTileErrors] = useState(0);
+  const [center, setCenter] = useState<[number, number]>(DEFAULT_CENTER);
+  const [zoom, setZoom] = useState<number>(zoomOverride ?? 12);
 
-  const filteredIncidents = useMemo(
+  const validIncidents = useMemo(
     () =>
       incidents.filter(
         (inc) =>
           inc.has_valid_location !== false &&
           inc.latitude !== null &&
-          inc.longitude !== null &&
-          (severityFilter === 'All' ? true : inc.severity.toLowerCase() === severityFilter.toLowerCase())
+          inc.longitude !== null
       ),
-    [incidents, severityFilter]
+    [incidents]
   );
 
-  useEffect(() => {
-    const sel = incidents.find((i) => i.id === selectedIncidentId);
-    if (sel && sel.has_valid_location !== false && sel.latitude !== null && sel.longitude !== null) {
-      setCenter([sel.latitude, sel.longitude]);
+  const clusters = useMemo(() => clusterIncidents(validIncidents), [validIncidents]);
+
+  const selectedIncident = useMemo(
+    () => validIncidents.find((i) => i.id === selectedIncidentId) || null,
+    [validIncidents, selectedIncidentId]
+  );
+
+  // Only show a route relevant to the selected incident, and never render cross-region straight-line routes (> 60 km).
+  const activeRoute = useMemo<[number, number][] | null>(() => {
+    const candidate =
+      routeOverride && routeOverride.length > 1
+        ? routeOverride
+        : selectedIncident?.route_coords && selectedIncident.route_coords.length > 1
+          ? selectedIncident.route_coords
+          : null;
+    if (!candidate) return null;
+    const lenKm = polylineLengthKm(candidate);
+    if (lenKm > DEMO_AMBULANCE_RADIUS_KM) return null;
+    return candidate;
+  }, [routeOverride, selectedIncident]);
+
+  const viewTarget = useMemo(() => {
+    const sel = selectedIncident || validIncidents[0];
+    if (sel && sel.latitude !== null && sel.longitude !== null) {
+      return {
+        lat: sel.latitude,
+        lng: sel.longitude,
+        z: zoomOverride ?? 13,
+        key: `${sel.id}:${sel.latitude.toFixed(4)}:${sel.longitude.toFixed(4)}:${zoomOverride ?? 13}`,
+      };
     }
-  }, [selectedIncidentId, incidents]);
+    if (nearbyFacilities.length > 0) {
+      const f = nearbyFacilities[0];
+      return {
+        lat: f.latitude,
+        lng: f.longitude,
+        z: zoomOverride ?? 12,
+        key: `fac:${f.latitude.toFixed(3)}:${f.longitude.toFixed(3)}:${zoomOverride ?? 12}`,
+      };
+    }
+    return { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1], z: zoomOverride ?? 12, key: '' };
+  }, [selectedIncident, validIncidents, nearbyFacilities, zoomOverride]);
 
   useEffect(() => {
-    if (tileErrors >= 4) setShowFallback(true);
-  }, [tileErrors]);
+    if (viewTarget.key) {
+      setCenter([viewTarget.lat, viewTarget.lng]);
+      setZoom(viewTarget.z);
+    }
+  }, [viewTarget]);
 
-  // Project lat/lng onto fallback SVG viewport if offline tiles fail
-  const project = (lat: number, lng: number) => {
-    const minLat = 12.76, maxLat = 13.09;
-    const minLng = 79.74, maxLng = 80.32;
-    const x = ((lng - minLng) / (maxLng - minLng)) * 100;
-    const y = ((maxLat - lat) / (maxLat - minLat)) * 100;
-    return { x: Math.max(4, Math.min(96, x)), y: Math.max(6, Math.min(94, y)) };
-  };
+  const sosIcon = useMemo(() => createSosPinIcon(1), []);
+  const facilityIcon = useMemo(() => createPinIcon('#FF7300', 'H'), []);
+  const demoHospIcon = useMemo(() => createPinIcon('#009D83', 'H'), []);
+  const ambIcon = useMemo(() => createPinIcon('#081B3D', 'A'), []);
 
   return (
     <div
-      className={`rn-card relative overflow-hidden flex flex-col ${
-        fullscreen ? 'fixed inset-3 z-50 h-[calc(100vh-24px)]' : ''
-      }`}
-      style={fullscreen ? undefined : { height }}
+      className="relative w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#EEF2F6]"
+      style={{ height }}
     >
-      {/* Floating top controls */}
-      <div className="z-[400] flex flex-wrap items-center justify-between gap-2 border-b bg-[var(--rn-surface)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {['All', 'Critical', 'Severe', 'Moderate', 'Minor'].map((sev) => (
-            <button
-              key={sev}
-              onClick={() => setSeverityFilter(sev)}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                severityFilter === sev
-                  ? 'bg-blue-600 text-white'
-                  : 'border bg-[var(--rn-card)] text-[var(--rn-muted)] hover:text-[var(--rn-text)]'
-              }`}
-            >
-              {sev}
-            </button>
+      <MapContainer
+        center={center}
+        zoom={zoom}
+        className="h-full w-full"
+        zoomAnimation={false}
+        scrollWheelZoom={true}
+        zoomControl={true}
+      >
+        <MapController center={center} zoom={zoom} viewKey={viewTarget.key} />
+        <TileLayer
+          attribution='&copy; OpenStreetMap contributors'
+          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+        />
+
+        {/* Selected-incident approximate simulated route only (dashed so it is never mistaken for verified road geometry) */}
+        {activeRoute && (
+          <Polyline
+            positions={activeRoute}
+            pathOptions={{ color: '#FF7300', weight: 3.5, opacity: 0.9, dashArray: '8, 6' }}
+          >
+            <Tooltip sticky>Approximate simulated path (Demo — not turn-by-turn road route)</Tooltip>
+          </Polyline>
+        )}
+
+        {/* Demo Chennai Hospitals */}
+        {showDemoMarkers &&
+          hospitals.map((h) => (
+            <Marker key={`hosp-${h.id}`} position={[h.latitude, h.longitude]} icon={demoHospIcon}>
+              <Popup>
+                <div className="text-xs space-y-0.5 min-w-[170px]">
+                  <div className="font-bold text-[#0B1835]">{h.name}</div>
+                  <div className="text-[#475569]">{h.trauma_level} • {h.ed_status}</div>
+                  <div className="text-[#009D83] font-semibold">ICU {h.icu_available}/{h.icu_total} • Beds {h.available_beds}/{h.total_beds}</div>
+                  <div className="text-[10px] text-[#64748B]">DEMO DATA (Synthetic Chennai)</div>
+                </div>
+              </Popup>
+            </Marker>
           ))}
-        </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => setShowFallback((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border bg-[var(--rn-card)] px-2 py-1 text-[11px] text-[var(--rn-muted)] hover:text-[var(--rn-text)]"
-            title="Toggle vector fallback map"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            {showFallback ? 'Leaflet Tiles' : 'Corridor Grid'}
-          </button>
-          <button
-            onClick={() => setCenter([...CHENNAI_CENTER])}
-            className="rounded-lg border bg-[var(--rn-card)] p-1.5 text-[var(--rn-muted)] hover:text-[var(--rn-text)]"
-            title="Re-centre on Chennai"
-          >
-            <Crosshair className="h-3.5 w-3.5" />
-          </button>
-          <button
-            onClick={() => setFullscreen((f) => !f)}
-            className="rounded-lg border bg-[var(--rn-card)] p-1.5 text-[var(--rn-muted)] hover:text-[var(--rn-text)]"
-            title="Toggle fullscreen"
-          >
-            {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-      </div>
 
-      {/* Map Body */}
-      <div className="relative flex-1 min-h-0">
-        {!showFallback ? (
-          <MapContainer
-            center={center}
-            zoom={11}
-            className="h-full w-full"
-            zoomAnimation={false} scrollWheelZoom={true}
-            zoomControl={true}
-          >
-            <MapController center={center} zoom={selectedIncidentId ? 12 : 11} />
-            <TileLayer
-              attribution='&copy; OpenStreetMap contributors'
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-              eventHandlers={{
-                tileerror: () => setTileErrors((n) => n + 1),
-              }}
-            />
+        {/* Nearby Unverified OSM Facilities */}
+        {nearbyFacilities.map((f) => (
+          <Marker key={f.facility_id} position={[f.latitude, f.longitude]} icon={facilityIcon}>
+            <Popup>
+              <div className="text-xs space-y-0.5 min-w-[190px]">
+                <div className="font-bold text-[#0B1835]">{f.name}</div>
+                <div className="text-[#475569]">{f.address}</div>
+                <div className="font-semibold text-[#FF7300]">~{f.distance_km.toFixed(1)} km • {formatETA(f.eta_minutes)} approx.</div>
+                <div className="text-[10px] text-[#64748B]">Locations only • Capabilities unverified</div>
+              </div>
+            </Popup>
+          </Marker>
+        ))}
 
-            {/* Routing Polylines */}
-            {filteredIncidents.map((inc) =>
-              inc.route_coords && inc.route_coords.length > 1 ? (
-                <Polyline
-                  key={`route-${inc.id}`}
-                  positions={inc.route_coords}
+        {/* Demo Ambulances */}
+        {showDemoMarkers &&
+          ambulances.map((a) => (
+            <Marker key={`amb-${a.id}`} position={[a.latitude, a.longitude]} icon={ambIcon}>
+              <Popup>
+                <div className="text-xs space-y-0.5 min-w-[160px]">
+                  <div className="font-bold text-[#0B1835]">{a.vehicle_code} ({a.ambulance_type})</div>
+                  <div className="text-[#475569]">{a.driver_name} • {a.status}</div>
+                  {a.eta_minutes ? <div className="text-[#FF7300] font-semibold">ETA ~{formatETA(a.eta_minutes)}</div> : null}
+                  <div className="text-[10px] text-[#64748B]">Simulated demo unit</div>
+                </div>
+              </Popup>
+            </Marker>
+          ))}
+
+        {/* Clustered Live Incident Markers + Accuracy Circle */}
+        {clusters.map((cluster) => {
+          const isCluster = cluster.incidents.length > 1;
+          const isSelectedCluster = cluster.incidents.some((i) => i.id === selectedIncidentId);
+          const primary = cluster.incidents.find((i) => i.id === selectedIncidentId) || cluster.incidents[0];
+          const icon = isCluster ? createSosPinIcon(cluster.incidents.length) : sosIcon;
+
+          return (
+            <React.Fragment key={`cluster-${cluster.key}`}>
+              {(isSelectedCluster || validIncidents.length === 1) && (
+                <Circle
+                  center={[cluster.latitude, cluster.longitude]}
+                  radius={cluster.maxAccuracyM}
                   pathOptions={{
-                    color: inc.severity === 'Critical' ? '#EF4444' : '#06B6D4',
-                    weight: inc.id === selectedIncidentId ? 4.5 : 3,
-                    opacity: 0.85,
-                    dashArray: '8 6',
+                    color: '#DC1019',
+                    weight: 1,
+                    opacity: 0.35,
+                    fillColor: '#DC1019',
+                    fillOpacity: 0.14,
                   }}
                 />
-              ) : null
-            )}
-
-            {/* Hospital Markers */}
-            {hospitals.map((h) => (
+              )}
               <Marker
-                key={`hosp-${h.id}`}
-                position={[h.latitude, h.longitude]}
-                icon={createDivIcon(
-                  h.ed_status === 'Diverting' ? '#64748B' : '#10B981',
-                  'H'
-                )}
-              >
-                <Popup>
-                  <div className="text-xs space-y-1 min-w-[180px]">
-                    <div className="font-semibold">{h.name}</div>
-                    <div className="text-slate-300">{h.trauma_level} · {h.ed_status}</div>
-                    <div className="text-emerald-400">ICU: {h.icu_available}/{h.icu_total} · Beds: {h.available_beds}/{h.total_beds}</div>
-                    <div className="text-[10px] text-slate-400">Synthetic demo capacity</div>
-                  </div>
-                </Popup>
-              </Marker>
-            ))}
-
-            {/* Nearby Unverified OSM Hospital Markers */}
-            {nearbyFacilities.map((f) => (
-              <Marker
-                key={f.facility_id}
-                position={[f.latitude, f.longitude]}
-                icon={createDivIcon('#F59E0B', 'H?')}
-              >
-                <Popup>
-                  <div className="text-xs space-y-1 min-w-[200px]">
-                    <div className="font-semibold">{f.name}</div>
-                    <div className="text-amber-400">Location: OpenStreetMap (Unverified)</div>
-                    <div className="text-slate-300">{f.address}</div>
-                    <div className="text-slate-300">~{f.distance_km.toFixed(1)} km · {formatETA(f.eta_minutes)} approx.</div>
-                    <div className="text-[10px] text-amber-300">Trauma / ICU / Beds: Unknown / Unverified</div>
-                  </div>
-                </Popup>
-              </Marker>
-            ))}
-
-            {/* Ambulance Markers */}
-            {ambulances.map((a) => (
-              <Marker
-                key={`amb-${a.id}`}
-                position={[a.latitude, a.longitude]}
-                icon={createDivIcon(
-                  a.status === 'Available' ? '#2563EB' : '#06B6D4',
-                  'A'
-                )}
-              >
-                <Popup>
-                  <div className="text-xs space-y-1 min-w-[160px]">
-                    <div className="font-semibold">{a.vehicle_code} ({a.ambulance_type})</div>
-                    <div className="text-slate-300">Driver: {a.driver_name}</div>
-                    <div className="text-cyan-400">Status: {a.status}</div>
-                    {a.eta_minutes ? <div className="text-amber-400">ETA: ~{formatETA(a.eta_minutes)}</div> : null}
-                    <div className="text-[10px] text-slate-400">DEMO FLEET (Synthetic)</div>
-                  </div>
-                </Popup>
-              </Marker>
-            ))}
-
-            {/* Incident Markers */}
-            {filteredIncidents.map((inc) => (
-              <Marker
-                key={`inc-${inc.id}`}
-                position={[inc.latitude as number, inc.longitude as number]}
-                icon={createDivIcon(
-                  inc.severity === 'Critical' ? '#EF4444' : inc.severity === 'Severe' ? '#F97316' : inc.severity === 'Moderate' ? '#F59E0B' : '#06B6D4',
-                  '!',
-                  inc.is_active && (inc.severity === 'Critical' || inc.severity === 'Severe')
-                )}
+                position={[cluster.latitude, cluster.longitude]}
+                icon={icon}
                 eventHandlers={{
-                  click: () => onSelectIncident?.(inc),
+                  click: () => {
+                    if (!isCluster) onSelectIncident?.(primary);
+                  },
                 }}
               >
                 <Popup>
-                  <div className="text-xs space-y-1.5 min-w-[200px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold">{inc.incident_code}</span>
-                      <SeverityBadge severity={inc.severity} />
+                  {isCluster ? (
+                    <div className="text-xs space-y-1.5 min-w-[220px] max-h-[220px] overflow-y-auto">
+                      <div className="font-bold text-[#DC1019]">
+                        {cluster.incidents.length} nearby alerts at this location
+                      </div>
+                      <div className="divide-y divide-[#E2E8F0]">
+                        {cluster.incidents.map((inc) => (
+                          <button
+                            key={inc.id}
+                            onClick={() => onSelectIncident?.(inc)}
+                            className="w-full py-1.5 text-left hover:bg-[#F5F7FA] rounded px-1"
+                          >
+                            <div className="font-mono font-bold text-[#0B1835]">{inc.incident_code}</div>
+                            <div className="text-[11px] text-[#475569]">
+                              {inc.rider_label || 'Demo Rider'} • {formatAlertTypeLabel(inc.alert_type)}
+                            </div>
+                            <div className="text-[10px] text-[#64748B]">{formatIST(inc.detected_at)}</div>
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="font-medium text-slate-200">{inc.location_name}</div>
-                    <div className="text-[11px] text-slate-400">{inc.transmission_method}</div>
-                    <div className="text-[11px] text-cyan-400">Status: {inc.status.replace(/_/g, ' ')}</div>
-                  </div>
+                  ) : (
+                    <div className="text-xs space-y-1 min-w-[190px]">
+                      <div className="font-bold text-[#0B1835]">{primary.incident_code}</div>
+                      <div className="text-[#475569]">{primary.rider_label || 'Demo Rider'} • {primary.location_name}</div>
+                      {primary.location_accuracy_m != null && (
+                        <div className="text-[11px] text-[#009D83] font-semibold">
+                          GPS ±{primary.location_accuracy_m.toFixed(0)} m
+                        </div>
+                      )}
+                      <div className="text-[11px] text-[#475569]">{primary.transmission_method}</div>
+                    </div>
+                  )}
                 </Popup>
               </Marker>
-            ))}
-          </MapContainer>
-        ) : (
-          /* Offline Vector Corridor Grid Fallback */
-          <div className="relative h-full w-full bg-[#0a1324] overflow-hidden">
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="h-full w-full">
-              <defs>
-                <pattern id="rnGrid" width="8" height="8" patternUnits="userSpaceOnUse">
-                  <path d="M 8 0 L 0 0 0 8" fill="none" stroke="#1e293b" strokeWidth="0.3" />
-                </pattern>
-              </defs>
-              <rect width="100" height="100" fill="url(#rnGrid)" />
-              {/* Stylized Chennai highway corridors */}
-              <path d="M 10 62 L 42 50 L 68 42 L 86 24" stroke="#334155" strokeWidth="1.2" fill="none" strokeDasharray="2 1" />
-              <path d="M 82 14 L 84 52 L 80 86" stroke="#334155" strokeWidth="1.2" fill="none" />
-              <path d="M 90 14 L 91 54 L 89 88" stroke="#1e3a5f" strokeWidth="1.0" fill="none" />
-              <path d="M 55 82 L 66 56 L 78 32" stroke="#334155" strokeWidth="0.9" fill="none" />
-
-              <text x="14" y="67" fill="#64748b" fontSize="2.4">NH-48 Sriperumbudur</text>
-              <text x="53" y="75" fill="#64748b" fontSize="2.4">GST / Tambaram</text>
-              <text x="72" y="21" fill="#64748b" fontSize="2.4">Guindy</text>
-              <text x="73" y="68" fill="#64748b" fontSize="2.4">OMR</text>
-              <text x="86" y="45" fill="#64748b" fontSize="2.4">ECR</text>
-
-              {/* Route lines */}
-              {filteredIncidents.map((inc) => {
-                if (!inc.route_coords || inc.route_coords.length < 2) return null;
-                const d = inc.route_coords
-                  .map((pt, i) => {
-                    const p = project(pt[0], pt[1]);
-                    return `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`;
-                  })
-                  .join(' ');
-                return <path key={`fr-${inc.id}`} d={d} stroke="#06B6D4" strokeWidth="0.6" strokeDasharray="1.5 1" fill="none" />;
-              })}
-
-              {hospitals.map((h) => {
-                const p = project(h.latitude, h.longitude);
-                return (
-                  <g key={`fh-${h.id}`}>
-                    <circle cx={p.x} cy={p.y} r="1.5" fill={h.ed_status === 'Diverting' ? '#64748B' : '#10B981'} />
-                  </g>
-                );
-              })}
-              {ambulances.map((a) => {
-                const p = project(a.latitude, a.longitude);
-                return <circle key={`fa-${a.id}`} cx={p.x} cy={p.y} r="1.1" fill={a.status === 'Available' ? '#2563EB' : '#06B6D4'} />;
-              })}
-              {filteredIncidents.map((inc) => {
-                const p = project(inc.latitude as number, inc.longitude as number);
-                return (
-                  <g key={`fi-${inc.id}`} onClick={() => onSelectIncident?.(inc)} style={{ cursor: 'pointer' }}>
-                    <circle cx={p.x} cy={p.y} r="3" fill={inc.severity === 'Critical' ? '#EF4444' : '#F59E0B'} opacity="0.3" />
-                    <circle cx={p.x} cy={p.y} r="1.6" fill={inc.severity === 'Critical' ? '#EF4444' : '#F59E0B'} />
-                  </g>
-                );
-              })}
-            </svg>
-            <div className="absolute top-3 left-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[10px] text-amber-300">
-              Offline Vector Corridor Grid (Fallback) — Chennai Region
-            </div>
-          </div>
-        )}
-
-        {/* Map Legend */}
-        <div className="z-[400] absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-xl border bg-[#0B1220]/90 px-3 py-1.5 text-[10px] text-slate-300 backdrop-blur-sm">
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Critical</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Moderate/Severe</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Demo Hospital</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> Nearby (Unverified)</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Demo Ambulance</span>
-          <span className="inline-flex items-center gap-1"><span className="h-0.5 w-4 bg-cyan-400" /> Route</span>
-        </div>
-      </div>
+            </React.Fragment>
+          );
+        })}
+      </MapContainer>
     </div>
   );
 };

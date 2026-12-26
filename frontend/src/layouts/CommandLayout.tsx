@@ -1,322 +1,225 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard,
   Map as MapIcon,
-  AlertTriangle,
+  Siren,
+  BriefcaseMedical,
   Ambulance,
-  Hospital,
+  History,
+  Menu,
+  ChevronDown,
+  LogOut,
   Radio,
+  Smartphone,
   Cpu,
   FlaskConical,
   BarChart3,
-  History,
   ScrollText,
   Users,
   Settings,
-  Smartphone,
-  Search,
-  Bell,
-  Sun,
-  Moon,
-  Menu,
-  LogOut,
-  Wifi,
-  WifiOff,
-  ChevronLeft,
+  LayoutDashboard,
   ChevronRight,
-  CheckCheck,
 } from 'lucide-react';
 import { ResQNovaLogo } from '@/components/ResQNovaLogo';
 import { ToastContainer } from '@/components/ui/Primitives';
 import { useAppStore } from '@/store/useAppStore';
-import { formatRelativeTime } from '@/services/api';
 
-const NAV_ITEMS = [
-  { to: '/app', label: 'Overview', icon: LayoutDashboard, end: true },
-  { to: '/app/map', label: 'Live Emergency Map', icon: MapIcon },
-  { to: '/app/incidents', label: 'Active Incidents', icon: AlertTriangle },
-  { to: '/app/ambulances', label: 'Ambulances', icon: Ambulance },
-  { to: '/app/hospitals', label: 'Hospitals', icon: Hospital },
-  { to: '/app/relay', label: 'Emergency Relay', icon: Radio },
-  { to: '/app/rider', label: 'Rider Mobile Sim', icon: Smartphone },
-  { to: '/app/crash-detection', label: 'Crash Detection ML', icon: Cpu },
-  { to: '/app/simulator', label: 'Accident Simulator', icon: FlaskConical },
+const PRIMARY_NAV = [
+  { to: '/app', label: 'Map', icon: MapIcon, end: true },
+  { to: '/app/incidents', label: 'Incident', icon: Siren },
+  { to: '/app/hospitals', label: 'Hospital', icon: BriefcaseMedical },
+  { to: '/app/ambulances', label: 'Ambulance', icon: Ambulance },
+  { to: '/app/alerts', label: 'History', icon: History },
+];
+
+const MORE_NAV = [
+  { to: '/app/map', label: 'Full Map View', icon: LayoutDashboard },
+  { to: '/app/relay', label: 'Relay Visualizer', icon: Radio },
+  { to: '/app/rider', label: 'Rider Sim', icon: Smartphone },
+  { to: '/app/crash-detection', label: 'ML Model', icon: Cpu },
+  { to: '/app/simulator', label: 'Demo Walkthrough', icon: FlaskConical },
   { to: '/app/analytics', label: 'Analytics', icon: BarChart3 },
-  { to: '/app/alerts', label: 'Alert History', icon: History },
   { to: '/app/audit-logs', label: 'Audit Logs', icon: ScrollText },
-  { to: '/app/users', label: 'User Management', icon: Users },
+  { to: '/app/users', label: 'Users', icon: Users },
   { to: '/app/settings', label: 'Settings', icon: Settings },
 ];
 
 export const CommandLayout: React.FC = () => {
-  const {
-    user,
-    theme,
-    toggleTheme,
-    sidebarCollapsed,
-    toggleSidebar,
-    wsConnected,
-    internetSimulated,
-    notifications,
-    unreadCount,
-    fetchNotifications,
-    markAllRead,
-    globalSearch,
-    setGlobalSearch,
-    logout,
-  } = useAppStore();
-
+  const { user, wsConnected, fetchNotifications, logout } = useAppStore();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [istClock, setIstClock] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
 
   useEffect(() => {
     fetchNotifications();
-    const tick = () => {
-      setIstClock(
-        new Intl.DateTimeFormat('en-IN', {
-          timeZone: 'Asia/Kolkata',
-          day: '2-digit',
-          month: 'short',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false,
-        }).format(new Date()) + ' IST'
-      );
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
   }, [fetchNotifications]);
 
   const handleLogout = () => {
+    setUserMenuOpen(false);
     logout();
     navigate('/login');
   };
 
   return (
-    <div className="min-h-screen flex bg-[var(--rn-bg)] text-[var(--rn-text)]">
-      {/* Desktop Sidebar */}
-      <aside
-        className={`hidden lg:flex flex-col shrink-0 border-r bg-[var(--rn-surface)] transition-all duration-200 ${
-          sidebarCollapsed ? 'w-[72px]' : 'w-60'
-        }`}
-      >
-        <div className="h-16 flex items-center justify-between px-4 border-b">
-          <NavLink to="/" className="overflow-hidden">
-            <ResQNovaLogo
-              size={32}
-              showWordmark={!sidebarCollapsed}
-              subtitle="Command Centre"
-            />
-          </NavLink>
+    <div className="min-h-screen flex flex-col bg-[#F5F7FA] text-[#0B1835]">
+      {/* Clean White Top Header matching Android Branding */}
+      <header className="h-16 shrink-0 border-b border-[#E2E8F0] bg-white px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-30">
+        <div className="flex items-center gap-3">
           <button
-            onClick={toggleSidebar}
-            className="rounded-lg p-1 text-[var(--rn-muted)] hover:bg-slate-700/30 hover:text-[var(--rn-text)]"
-            aria-label="Toggle sidebar"
+            onClick={() => setMobileMenuOpen(true)}
+            className="lg:hidden rounded-lg border border-[#E2E8F0] p-2 text-[#0B1835]"
+            aria-label="Open menu"
           >
-            {sidebarCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+            <Menu className="h-4 w-4" />
           </button>
+          <NavLink to="/app" className="inline-flex items-center">
+            <ResQNovaLogo size={32} showWordmark subtitle="Emergency Coordination" />
+          </NavLink>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-0.5">
-          {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              title={sidebarCollapsed ? label : undefined}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-colors ${
-                  isActive
-                    ? 'bg-blue-600/15 text-blue-400 border border-blue-500/30'
-                    : 'text-[var(--rn-muted)] hover:bg-slate-700/25 hover:text-[var(--rn-text)] border border-transparent'
-                }`
-              }
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {!sidebarCollapsed && <span className="truncate">{label}</span>}
-            </NavLink>
-          ))}
-        </nav>
+        <div className="flex items-center gap-4 shrink-0">
+          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#009D83]">
+            <span className={`h-2.5 w-2.5 rounded-full ${wsConnected ? 'bg-[#009D83]' : 'bg-[#FF7300]'}`} />
+            {wsConnected ? 'Connected' : 'API Ready'}
+          </span>
 
-        {!sidebarCollapsed && (
-          <div className="p-3 m-2.5 rounded-xl border border-amber-500/25 bg-amber-500/5 text-[10px] text-amber-300 leading-relaxed">
-            <span className="font-semibold">DEMO PROTOTYPE:</span> Synthetic Chennai data & mock SMS/112 adapters active.
-          </div>
-        )}
-      </aside>
+          <div className="h-6 w-px bg-[#E2E8F0] hidden sm:block" />
 
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/60" onClick={() => setMobileMenuOpen(false)} />
-          <aside className="relative z-10 w-64 max-w-[85vw] bg-[var(--rn-surface)] border-r flex flex-col">
-            <div className="h-16 flex items-center justify-between px-4 border-b">
-              <ResQNovaLogo size={30} showWordmark subtitle="Command Centre" />
-              <button onClick={() => setMobileMenuOpen(false)} className="text-[var(--rn-muted)] text-xs">Close</button>
-            </div>
-            <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
-              {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
-                <NavLink
-                  key={to}
-                  to={to}
-                  end={end}
-                  onClick={() => setMobileMenuOpen(false)}
-                  className={({ isActive }) =>
-                    `flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium ${
-                      isActive
-                        ? 'bg-blue-600/15 text-blue-400'
-                        : 'text-[var(--rn-muted)] hover:bg-slate-700/25 hover:text-[var(--rn-text)]'
-                    }`
-                  }
-                >
-                  <Icon className="h-4 w-4" />
-                  <span>{label}</span>
-                </NavLink>
-              ))}
-            </nav>
-          </aside>
-        </div>
-      )}
-
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
-        <header className="h-16 shrink-0 border-b bg-[var(--rn-surface)] px-4 flex items-center justify-between gap-3 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="relative">
             <button
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden rounded-lg border p-2 text-[var(--rn-muted)]"
-              aria-label="Open menu"
+              onClick={() => setUserMenuOpen((v) => !v)}
+              className="inline-flex items-center gap-2 rounded-full border border-transparent hover:border-[#E2E8F0] px-2.5 py-1.5 text-sm font-medium text-[#0B1835]"
             >
-              <Menu className="h-4 w-4" />
+              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-[#0B1835] text-xs font-bold">
+                {(user?.full_name || 'D').charAt(0).toUpperCase()}
+              </span>
+              <span className="hidden sm:inline">{user?.role_display || 'Dispatcher'}</span>
+              <ChevronDown className="h-4 w-4 text-[#475569]" />
             </button>
-            <div className="relative hidden sm:block w-56 xl:w-72">
-              <Search className="h-3.5 w-3.5 text-[var(--rn-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={globalSearch}
-                onChange={(e) => setGlobalSearch(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && globalSearch.trim()) navigate('/app/incidents');
-                }}
-                placeholder="Search incidents, corridors..."
-                className="w-full rounded-xl border bg-[var(--rn-bg)] pl-8 pr-3 py-1.5 text-xs text-[var(--rn-text)] placeholder:text-[var(--rn-muted)] focus:outline-none focus:border-blue-500"
-              />
-            </div>
+            {userMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-52 rounded-xl border border-[#E2E8F0] bg-white shadow-lg p-1.5 z-50 text-xs">
+                <div className="px-2.5 py-2 border-b border-[#E2E8F0] mb-1">
+                  <div className="font-bold text-[#0B1835] truncate">{user?.full_name || 'Guest Dispatcher'}</div>
+                  <div className="text-[11px] text-[#475569]">{user?.email || 'Demo mode active'}</div>
+                </div>
+                <button
+                  onClick={() => {
+                    setUserMenuOpen(false);
+                    navigate('/app/settings');
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[#F5F7FA] flex items-center gap-2"
+                >
+                  <Settings className="h-3.5 w-3.5 text-[#475569]" /> Settings
+                </button>
+                <button
+                  onClick={handleLogout}
+                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-[#FEEBEC] text-[#DC1019] flex items-center gap-2"
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Sign out
+                </button>
+              </div>
+            )}
           </div>
+        </div>
+      </header>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-            {/* Live System Pill */}
-            <div className="hidden xl:flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[10px] font-medium text-emerald-400">
-              <span className={`h-1.5 w-1.5 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-              {wsConnected ? 'Live Stream' : 'API Connected'}
-            </div>
-
-            {/* Network status */}
-            <div
-              className={`hidden md:flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-medium ${
-                internetSimulated
-                  ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-400'
-                  : 'border-amber-500/30 bg-amber-500/10 text-amber-400'
-              }`}
-            >
-              {internetSimulated ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              {internetSimulated ? 'Net Online' : 'Offline Sim'}
-            </div>
-
-            {/* IST Clock */}
-            <div className="hidden lg:block text-[11px] font-mono tabular-nums text-[var(--rn-muted)] border rounded-lg px-2 py-1 bg-[var(--rn-bg)]">
-              {istClock}
-            </div>
-
-            {/* Demo Badge */}
-            <span className="hidden sm:inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-amber-400">
-              Demo Mode
-            </span>
-
-            {/* Notification Bell */}
-            <div className="relative">
-              <button
-                onClick={() => setNotifOpen((v) => !v)}
-                className="relative rounded-xl border bg-[var(--rn-card)] p-2 text-[var(--rn-muted)] hover:text-[var(--rn-text)]"
-                aria-label="Notifications"
+      <div className="flex-1 flex min-h-0">
+        {/* Clean Narrow Left Rail matching Reference Screenshots */}
+        <aside className="hidden lg:flex flex-col w-24 shrink-0 border-r border-[#E2E8F0] bg-white py-3 px-1.5 justify-between">
+          <nav className="space-y-1.5">
+            {PRIMARY_NAV.map(({ to, label, icon: Icon, end }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                className={({ isActive }) =>
+                  `relative flex flex-col items-center justify-center rounded-xl py-3 px-1 text-[11px] font-semibold transition-colors ${
+                    isActive
+                      ? 'bg-[#FFF0E5] text-[#FF7300]'
+                      : 'text-[#0B1835] hover:bg-[#F5F7FA]'
+                  }`
+                }
               >
-                <Bell className="h-4 w-4" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white">
-                    {unreadCount > 9 ? '9+' : unreadCount}
-                  </span>
-                )}
-              </button>
-              {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rn-card shadow-2xl z-50 overflow-hidden">
-                  <div className="flex items-center justify-between border-b px-3 py-2.5">
-                    <span className="text-xs font-semibold">Notifications</span>
-                    <button
-                      onClick={() => markAllRead()}
-                      className="inline-flex items-center gap-1 text-[10px] text-cyan-400 hover:underline"
-                    >
-                      <CheckCheck className="h-3 w-3" /> Mark all read
-                    </button>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto divide-y">
-                    {notifications.slice(0, 10).map((n) => (
-                      <button
-                        key={n.id}
-                        onClick={() => {
-                          setNotifOpen(false);
-                          if (n.incident_id) navigate(`/app/incidents?id=${n.incident_id}`);
-                        }}
-                        className={`w-full text-left px-3 py-2.5 hover:bg-slate-700/20 ${!n.is_read ? 'bg-blue-500/5' : ''}`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold truncate">{n.title}</span>
-                          <span className="text-[9px] text-[var(--rn-muted)] shrink-0">{formatRelativeTime(n.created_at)}</span>
-                        </div>
-                        <p className="text-[10px] text-[var(--rn-muted)] mt-0.5 line-clamp-2">{n.message}</p>
-                      </button>
-                    ))}
-                    {notifications.length === 0 && (
-                      <div className="p-4 text-center text-xs text-[var(--rn-muted)]">No notifications yet.</div>
+                {({ isActive }) => (
+                  <>
+                    {isActive && (
+                      <span className="absolute left-0 top-2 bottom-2 w-1 rounded-r bg-[#FF7300]" />
                     )}
-                  </div>
+                    <Icon className={`h-5 w-5 mb-1 ${isActive ? 'text-[#FF7300]' : 'text-[#0B1835]'}`} />
+                    <span>{label}</span>
+                  </>
+                )}
+              </NavLink>
+            ))}
+
+            <div className="pt-2 border-t border-[#E2E8F0]">
+              <button
+                onClick={() => setMoreOpen((v) => !v)}
+                className="w-full flex flex-col items-center justify-center rounded-xl py-2.5 px-1 text-[10px] font-semibold text-[#475569] hover:bg-[#F5F7FA]"
+              >
+                <ChevronRight className={`h-4 w-4 mb-0.5 transition-transform ${moreOpen ? 'rotate-90' : ''}`} />
+                <span>More</span>
+              </button>
+              {moreOpen && (
+                <div className="mt-1 space-y-0.5">
+                  {MORE_NAV.map(({ to, label, icon: Icon }) => (
+                    <NavLink
+                      key={to}
+                      to={to}
+                      title={label}
+                      className={({ isActive }) =>
+                        `flex flex-col items-center rounded-lg py-2 px-1 text-[9px] text-center font-medium ${
+                          isActive ? 'bg-[#FFF0E5] text-[#FF7300]' : 'text-[#475569] hover:bg-[#F5F7FA]'
+                        }`
+                      }
+                    >
+                      <Icon className="h-3.5 w-3.5 mb-0.5" />
+                      <span className="truncate w-full">{label.split(' ')[0]}</span>
+                    </NavLink>
+                  ))}
                 </div>
               )}
             </div>
+          </nav>
 
-            {/* Theme toggle */}
-            <button
-              onClick={toggleTheme}
-              className="rounded-xl border bg-[var(--rn-card)] p-2 text-[var(--rn-muted)] hover:text-[var(--rn-text)]"
-              aria-label="Toggle theme"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-
-            {/* User Profile + Logout */}
-            <div className="hidden md:flex items-center gap-2 pl-2 border-l">
-              <div className="text-right leading-tight">
-                <div className="text-[11px] font-semibold truncate max-w-[130px]">{user?.full_name || 'Guest Operator'}</div>
-                <div className="text-[9px] text-[var(--rn-muted)] uppercase">{user?.role_display || 'Demo Mode'}</div>
-              </div>
-              <button
-                onClick={handleLogout}
-                className="rounded-lg border p-1.5 text-[var(--rn-muted)] hover:text-red-400 hover:border-red-500/40"
-                title={user ? 'Sign out' : 'Sign in'}
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          <div className="mx-1 rounded-lg bg-[#FFF0E5] px-1.5 py-1.5 text-center text-[9px] font-bold text-[#FF7300] uppercase">
+            Demo
           </div>
-        </header>
+        </aside>
 
-        {/* Page Outlet */}
-        <main className="flex-1 p-4 lg:p-5 overflow-x-hidden">
+        {/* Mobile Navigation Drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div className="fixed inset-0 bg-[#081B3D]/40" onClick={() => setMobileMenuOpen(false)} />
+            <aside className="relative z-10 w-64 max-w-[85vw] bg-white border-r border-[#E2E8F0] flex flex-col">
+              <div className="h-16 flex items-center justify-between px-4 border-b border-[#E2E8F0]">
+                <ResQNovaLogo size={28} showWordmark />
+                <button onClick={() => setMobileMenuOpen(false)} className="text-xs text-[#475569]">Close</button>
+              </div>
+              <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
+                {[...PRIMARY_NAV, ...MORE_NAV].map(({ to, label, icon: Icon }) => (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
+                        isActive ? 'bg-[#FFF0E5] text-[#FF7300]' : 'text-[#0B1835] hover:bg-[#F5F7FA]'
+                      }`
+                    }
+                  >
+                    <Icon className="h-4 w-4" />
+                    <span>{label}</span>
+                  </NavLink>
+                ))}
+              </nav>
+            </aside>
+          </div>
+        )}
+
+        {/* Main Content Canvas */}
+        <main className="flex-1 p-4 lg:p-6 overflow-x-hidden bg-white">
           <Outlet />
         </main>
       </div>

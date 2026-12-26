@@ -44,5 +44,6 @@ describe('timestamp & number formatters', () => {
     expect(formatSensor(33.5678825378418, 2)).toBe('33.57');
     expect(formatSensor(0.05700000002980232, 2, 's')).toBe('0.06 s');
     expect(formatAlertTypeLabel('manual_sos')).toBe('Manual SOS');
+    expect(formatAlertTypeLabel('auto_sensor_ml')).toBe('Automatic crash detection');
   });
 });

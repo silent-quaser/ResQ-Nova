@@ -1,44 +1,146 @@
-import React, { useEffect, useState } from 'react';
-import { RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
-import { SectionHeader, SeverityBadge, StatusPill } from '@/components/ui/Primitives';
-import { api, formatIST } from '@/services/api';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Calendar, RefreshCw, RotateCcw, Search, ShieldCheck } from 'lucide-react';
+import { SectionHeader, StatusPill } from '@/components/ui/Primitives';
+import { api, formatAlertTypeLabel, formatIST, parseUtcDate } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
 
+function formatShortTime(iso?: string | null): string {
+  const d = parseUtcDate(iso);
+  if (!d) return '—';
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .format(d)
+      .toUpperCase();
+  } catch {
+    return '—';
+  }
+}
+
+function transmissionShort(method: string): string {
+  const m = (method || '').toLowerCase();
+  if (m.includes('p2p') || m.includes('nearby') || m.includes('relay')) return 'Nearby relay';
+  if (m.includes('sms')) return 'SMS (Simulated)';
+  return 'Direct';
+}
+
 export const AlertHistoryPage: React.FC = () => {
-  const [items, setItems] = useState<any[]>([]);
+  const navigate = useNavigate();
+  const [incidents, setIncidents] = useState<any[]>([]);
+  const [search, setSearch] = useState('');
+  const [selectedDate, setSelectedDate] = useState('');
+
   useEffect(() => {
-    api.get('/relay/alerts').then((r) => setItems(r.data.items || [])).catch(() => {});
+    api.get('/incidents?limit=120').then((r) => setIncidents(r.data.items || [])).catch(() => {});
   }, []);
+
+  const filtered = useMemo(() => {
+    return incidents.filter((inc) => {
+      if (search.trim()) {
+        const q = search.trim().toLowerCase();
+        const match =
+          (inc.incident_code || '').toLowerCase().includes(q) ||
+          (inc.rider_label || '').toLowerCase().includes(q) ||
+          (inc.location_name || '').toLowerCase().includes(q);
+        if (!match) return false;
+      }
+      if (selectedDate) {
+        const d = parseUtcDate(inc.detected_at);
+        if (!d) return false;
+        const isoDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+        if (isoDay !== selectedDate) return false;
+      }
+      return true;
+    });
+  }, [incidents, search, selectedDate]);
+
   return (
-    <div className="space-y-4">
-      <SectionHeader title="Emergency Alert History" subtitle="Signed & verified emergency alert packets across all three communication levels." />
-      <div className="rn-card overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="bg-[var(--rn-surface)] border-b text-left text-[var(--rn-muted)]">
-            <tr>
-              <th className="px-3 py-2.5">Alert / Packet</th>
-              <th className="px-3 py-2.5">Incident</th>
-              <th className="px-3 py-2.5">Severity</th>
-              <th className="px-3 py-2.5">Channel</th>
-              <th className="px-3 py-2.5">Hops</th>
-              <th className="px-3 py-2.5">Status</th>
-              <th className="px-3 py-2.5">Signature</th>
-              <th className="px-3 py-2.5">Time (IST)</th>
+    <div className="space-y-5 max-w-5xl">
+      <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-[#0B1835]">
+        Incident history
+      </h1>
+
+      {/* Search + Date Controls matching Reference #6 */}
+      <div className="grid sm:grid-cols-12 gap-3">
+        <div className="sm:col-span-7 relative">
+          <Search className="h-4 w-4 text-[#475569] absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search incident ID"
+            className="w-full rounded-xl border border-[#CBD5E1] bg-white pl-10 pr-4 py-2.5 text-sm text-[#0B1835] focus:outline-none focus:border-[#081B3D]"
+          />
+        </div>
+        <div className="sm:col-span-5 relative">
+          <Calendar className="h-4 w-4 text-[#475569] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => setSelectedDate(e.target.value)}
+            className="w-full rounded-xl border border-[#CBD5E1] bg-white pl-10 pr-4 py-2.5 text-sm text-[#0B1835] focus:outline-none focus:border-[#081B3D]"
+            aria-label="Select date"
+          />
+        </div>
+      </div>
+
+      {/* Minimalist History Table: separates Transmission Method from Alert Type */}
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-[#E2E8F0] text-left text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+              <th className="py-3 pr-4">Incident ID</th>
+              <th className="py-3 pr-4">Time</th>
+              <th className="py-3 pr-4">Transmission Method</th>
+              <th className="py-3 pr-4">Alert Type</th>
+              <th className="py-3">Server status</th>
             </tr>
           </thead>
-          <tbody className="divide-y">
-            {items.map((a) => (
-              <tr key={a.id}>
-                <td className="px-3 py-2 font-mono font-semibold">{a.packet_id}</td>
-                <td className="px-3 py-2 font-mono">{a.incident_code}</td>
-                <td className="px-3 py-2"><SeverityBadge severity={a.severity} /></td>
-                <td className="px-3 py-2 text-cyan-400">{a.channel}</td>
-                <td className="px-3 py-2 font-mono">{a.hop_count}</td>
-                <td className="px-3 py-2"><StatusPill status={a.delivery_status} /></td>
-                <td className="px-3 py-2 text-emerald-400 text-[10px]">{a.signature_verified ? 'HMAC Verified' : 'Unverified'}</td>
-                <td className="px-3 py-2 text-[10px] text-[var(--rn-muted)] whitespace-nowrap">{formatIST(a.created_at)}</td>
+          <tbody className="divide-y divide-[#E2E8F0]">
+            {filtered.map((inc) => {
+              const confirmed = inc.status !== 'pending';
+              return (
+                <tr
+                  key={inc.id}
+                  onClick={() => navigate(`/app/incidents?id=${inc.id}`)}
+                  className="cursor-pointer hover:bg-[#F5F7FA] transition-colors"
+                >
+                  <td className="py-4 pr-4 font-mono font-bold text-[#0B1835] whitespace-nowrap">
+                    {inc.incident_code}
+                  </td>
+                  <td className="py-4 pr-4 text-[#0B1835] whitespace-nowrap">
+                    {formatShortTime(inc.detected_at)}
+                  </td>
+                  <td className="py-4 pr-4 text-[#0B1835] whitespace-nowrap">
+                    {transmissionShort(inc.transmission_method)}
+                  </td>
+                  <td className="py-4 pr-4 text-[#0B1835] whitespace-nowrap">
+                    {formatAlertTypeLabel(inc.alert_type)}
+                  </td>
+                  <td className="py-4 whitespace-nowrap">
+                    <span className={`inline-flex items-center gap-2 font-semibold ${
+                      confirmed ? 'text-[#009D83]' : 'text-[#FF7300]'
+                    }`}>
+                      <span className={`h-2.5 w-2.5 rounded-full ${
+                        confirmed ? 'bg-[#009D83]' : 'bg-[#FF7300]'
+                      }`} />
+                      {confirmed ? 'Server confirmed' : 'Pending'}
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={5} className="py-10 text-center text-sm text-[#475569]">
+                  No matching incidents found.
+                </td>
               </tr>
-            ))}
+            )}
           </tbody>
         </table>
       </div>

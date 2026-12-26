@@ -116,7 +116,7 @@ export function formatAlertTypeLabel(alertType?: string | null): string {
     case 'heuristic_fallback':
       return 'Heuristic Fallback';
     case 'auto_sensor_ml':
-      return 'Auto Sensor ML';
+      return 'Automatic crash detection';
     default:
       return 'Emergency Alert';
   }

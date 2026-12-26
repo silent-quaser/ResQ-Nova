@@ -1,36 +1,37 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  AlertTriangle,
-  Ambulance,
-  CheckCircle2,
-  Clock,
-  Hospital,
-  Radio,
-  RefreshCw,
-  ShieldAlert,
   ArrowRight,
+  ChevronDown,
   FlaskConical,
+  MapPin,
+  RefreshCw,
 } from 'lucide-react';
-import {
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  PieChart,
-  Pie,
-  Cell,
-  XAxis,
-  YAxis,
-  Tooltip,
-  CartesianGrid,
-} from 'recharts';
 import { EmergencyMap } from '@/components/EmergencyMap';
-import { KpiCard, SeverityBadge, StatusPill, LoadingSkeleton } from '@/components/ui/Primitives';
-import { api, formatAlertTypeLabel, formatETA, formatIST, formatRelativeTime } from '@/services/api';
+import { api, formatAlertTypeLabel, formatIST, formatRelativeTime } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
 import type { Ambulance as AmbType, DashboardAnalytics, Hospital as HospType, Incident, NearbyUnverifiedFacility } from '@/types';
 
-const SEV_COLORS = ['#EF4444', '#F97316', '#F59E0B', '#06B6D4'];
+function isLiveAndroidIncident(inc: Incident): boolean {
+  const ch = (inc.transmission_method || '').toLowerCase();
+  const src = (inc.alert_source || '').toLowerCase();
+  return (
+    ch.includes('android') ||
+    ch.includes('p2p') ||
+    src.includes('android') ||
+    src.includes('manual sos button') ||
+    src.includes('manual send sos') ||
+    src.includes('live sensor') ||
+    inc.corridor === 'Android Field Demo'
+  );
+}
+
+function transmissionShortLabel(method: string): string {
+  const m = (method || '').toLowerCase();
+  if (m.includes('p2p') || m.includes('nearby') || m.includes('relay')) return 'Nearby relay';
+  if (m.includes('sms')) return 'SMS (Simulated)';
+  return 'Direct';
+}
 
 export const DashboardOverview: React.FC = () => {
   const [analytics, setAnalytics] = useState<DashboardAnalytics | null>(null);
@@ -39,8 +40,8 @@ export const DashboardOverview: React.FC = () => {
   const [nearbyFacilities, setNearbyFacilities] = useState<NearbyUnverifiedFacility[]>([]);
   const [ambulances, setAmbulances] = useState<AmbType[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [dispatchingId, setDispatchingId] = useState<string | null>(null);
+  const [mode, setMode] = useState<'live' | 'demo'>('live');
+  const [moreOpen, setMoreOpen] = useState(false);
   const navigate = useNavigate();
   const { addToast } = useAppStore();
 
@@ -48,25 +49,18 @@ export const DashboardOverview: React.FC = () => {
     try {
       const [aRes, iRes, hRes, mRes] = await Promise.all([
         api.get('/analytics/dashboard?days=30'),
-        api.get('/incidents?limit=60'),
+        api.get('/incidents?limit=80'),
         api.get('/hospitals'),
         api.get('/ambulances'),
       ]);
       setAnalytics(aRes.data);
-      const incItems: Incident[] = iRes.data.items || [];
-      setIncidents(incItems);
+      setIncidents(iRes.data.items || []);
       setHospitals(hRes.data.items || []);
       setAmbulances(mRes.data.items || []);
-      if (!selectedId) {
-        const firstActive = incItems.find((x) => x.is_active);
-        if (firstActive) setSelectedId(firstActive.id);
-      }
     } catch (err: any) {
       addToast('Failed to load dashboard', err.message, 'error');
-    } finally {
-      setLoading(false);
     }
-  }, [addToast, selectedId]);
+  }, [addToast]);
 
   useEffect(() => {
     loadAll();
@@ -74,9 +68,24 @@ export const DashboardOverview: React.FC = () => {
     return () => clearInterval(id);
   }, [loadAll]);
 
-  // Fetch nearby unverified OSM hospitals when selected incident is outside Chennai demo region
+  const liveIncidents = useMemo(() => incidents.filter(isLiveAndroidIncident), [incidents]);
+  const demoIncidents = useMemo(() => incidents.filter((i) => !isLiveAndroidIncident(i)), [incidents]);
+
+  const visibleIncidents = useMemo(() => {
+    const pool = mode === 'live' ? liveIncidents : demoIncidents;
+    const active = pool.filter((i) => i.is_active);
+    return active.length > 0 ? active : pool.slice(0, 12);
+  }, [mode, liveIncidents, demoIncidents]);
+
   useEffect(() => {
-    const sel = incidents.find((i) => i.id === selectedId);
+    if (!selectedId || !visibleIncidents.some((i) => i.id === selectedId)) {
+      const firstValid = visibleIncidents.find((i) => i.has_valid_location !== false && i.latitude !== null);
+      setSelectedId(firstValid?.id || visibleIncidents[0]?.id || null);
+    }
+  }, [visibleIncidents, selectedId]);
+
+  useEffect(() => {
+    const sel = visibleIncidents.find((i) => i.id === selectedId);
     if (!sel || sel.has_valid_location === false || sel.latitude === null || sel.longitude === null) {
       setNearbyFacilities([]);
       return;
@@ -88,7 +97,7 @@ export const DashboardOverview: React.FC = () => {
     }
     let cancelled = false;
     api
-      .get(`/hospitals/nearby?latitude=${sel.latitude}&longitude=${sel.longitude}&limit=12`)
+      .get(`/hospitals/nearby?latitude=${sel.latitude}&longitude=${sel.longitude}&limit=10`)
       .then((res) => {
         if (!cancelled) setNearbyFacilities(res.data?.facilities || []);
       })
@@ -98,334 +107,190 @@ export const DashboardOverview: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedId, incidents]);
-
-  const activeIncidents = incidents.filter((i) => i.is_active);
-
-  const handleQuickDispatch = async (inc: Incident) => {
-    setDispatchingId(inc.id);
-    try {
-      const { data } = await api.post('/ambulances/assign', { incident_id: inc.id });
-      const etaLabel = formatETA(data.eta_minutes);
-      addToast(
-        'Demo Ambulance Assigned',
-        data.distance_warning
-          ? `${data.ambulance.vehicle_code} (${etaLabel}) — ${data.distance_warning}`
-          : `${data.ambulance.vehicle_code} assigned to ${inc.incident_code} (ETA ~${etaLabel})`,
-        data.distance_warning ? 'warning' : 'success'
-      );
-      await loadAll();
-    } catch (err: any) {
-      addToast('Dispatch failed', err.message, 'error');
-    } finally {
-      setDispatchingId(null);
-    }
-  };
-
-  if (loading && !analytics) {
-    return (
-      <div className="space-y-4">
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="rn-card h-28 animate-pulse bg-slate-800/40" />
-          ))}
-        </div>
-        <LoadingSkeleton rows={5} />
-      </div>
-    );
-  }
+  }, [selectedId, visibleIncidents]);
 
   const kpis = analytics?.kpis;
 
   return (
     <div className="space-y-4">
-      {/* Header Row */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">Emergency Command Centre</h1>
-          <p className="text-xs text-[var(--rn-muted)]">
-            Real-time monitoring across Chennai corridors (OMR, ECR, Tambaram/GST, Guindy, NH-48 Sriperumbudur) · Synthetic demo data
-          </p>
+      {/* Header Row with Live | Demo Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-4">
+          <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-[#0B1835]">
+            Command Centre
+          </h1>
+          <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-[#F5F7FA] p-0.5 text-xs font-bold">
+            <button
+              onClick={() => setMode('live')}
+              className={`rounded-md px-3.5 py-1.5 transition-colors ${
+                mode === 'live' ? 'bg-[#081B3D] text-white' : 'text-[#475569] hover:text-[#0B1835]'
+              }`}
+            >
+              Live{liveIncidents.length > 0 ? ` (${liveIncidents.length})` : ''}
+            </button>
+            <button
+              onClick={() => setMode('demo')}
+              className={`rounded-md px-3.5 py-1.5 transition-colors ${
+                mode === 'demo' ? 'bg-[#081B3D] text-white' : 'text-[#475569] hover:text-[#0B1835]'
+              }`}
+            >
+              Demo{demoIncidents.length > 0 ? ` (${demoIncidents.length})` : ''}
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => navigate('/app/simulator')}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500"
-          >
-            <FlaskConical className="h-3.5 w-3.5" />
-            Run Complete Emergency Demo
-          </button>
-          <button
-            onClick={loadAll}
-            className="inline-flex items-center gap-1.5 rounded-xl border bg-[var(--rn-card)] px-3 py-2 text-xs text-[var(--rn-muted)] hover:text-[var(--rn-text)]"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Refresh
-          </button>
-        </div>
+
+        <button
+          onClick={loadAll}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#475569] hover:text-[#0B1835]"
+        >
+          <RefreshCw className="h-3.5 w-3.5" /> Refresh
+        </button>
       </div>
 
-      {/* 6 Dynamic KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-        <KpiCard
-          title="Active Emergencies"
-          value={kpis?.active_emergencies ?? 0}
-          subtitle="Open lifecycle incidents"
-          icon={<AlertTriangle className="h-4 w-4" />}
-          accent="amber"
-        />
-        <KpiCard
-          title="Critical Incidents"
-          value={kpis?.critical_incidents ?? 0}
-          subtitle="Immediate trauma triage"
-          icon={<ShieldAlert className="h-4 w-4" />}
-          accent="red"
-        />
-        <KpiCard
-          title="Available Ambulances"
-          value={`${kpis?.available_ambulances ?? 0}/${kpis?.total_ambulances ?? 0}`}
-          subtitle="Ready for dispatch"
-          icon={<Ambulance className="h-4 w-4" />}
-          accent="blue"
-        />
-        <KpiCard
-          title="Trauma-Ready Hospitals"
-          value={`${kpis?.trauma_ready_hospitals ?? 0}/${kpis?.total_hospitals ?? 0}`}
-          subtitle="L1/L2 accepting patients"
-          icon={<Hospital className="h-4 w-4" />}
-          accent="green"
-        />
-        <KpiCard
-          title="Avg Dispatch Time"
-          value={`${kpis?.avg_dispatch_seconds ?? 0}s`}
-          subtitle="Target ≤ 60s (pilot)"
-          icon={<Clock className="h-4 w-4" />}
-          accent="cyan"
-        />
-        <KpiCard
-          title="Resolved Incidents"
-          value={kpis?.resolved_incidents ?? 0}
-          subtitle={`${kpis?.cancelled_false_alarms ?? 0} false alarms cancelled`}
-          icon={<CheckCircle2 className="h-4 w-4" />}
-          accent="green"
-        />
-      </div>
-
-      {/* Main 65% Map / 35% Incoming Alerts Layout */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+      {/* Main Map-First Split Layout (~70% Map / ~30% Incoming Alerts) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         <div className="xl:col-span-8 min-w-0">
           <EmergencyMap
-            incidents={activeIncidents.length > 0 ? activeIncidents : incidents.slice(0, 10)}
+            incidents={visibleIncidents}
             hospitals={hospitals}
             nearbyFacilities={nearbyFacilities}
             ambulances={ambulances}
             selectedIncidentId={selectedId}
             onSelectIncident={(inc) => setSelectedId(inc.id)}
-            height="475px"
+            height="520px"
+            showDemoMarkers={mode === 'demo'}
           />
         </div>
 
-        {/* Incoming Alert Panel (~35%) */}
-        <div className="xl:col-span-4 rn-card flex flex-col h-[475px] overflow-hidden">
-          <div className="px-4 py-3 border-b flex items-center justify-between shrink-0">
-            <div>
-              <h2 className="text-sm font-semibold">Incoming Emergency Alerts</h2>
-              <p className="text-[10px] text-[var(--rn-muted)]">{activeIncidents.length} active requiring coordination</p>
-            </div>
-            <span className="inline-flex items-center gap-1 rounded-full border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[10px] font-semibold text-red-400">
-              <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" /> LIVE
-            </span>
-          </div>
+        {/* Incoming Alerts Column */}
+        <div className="xl:col-span-4 flex flex-col gap-3 max-h-[520px] overflow-y-auto pr-1">
+          <h2 className="text-xl font-extrabold text-[#0B1835]">Incoming alerts</h2>
 
-          <div className="flex-1 overflow-y-auto divide-y">
-            {activeIncidents.length === 0 ? (
-              <div className="p-8 text-center text-xs text-[var(--rn-muted)]">
-                No active emergencies right now. Use Accident Simulator to trigger a demo scenario.
+          {visibleIncidents.length === 0 ? (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-[#F5F7FA] p-6 text-center space-y-2">
+              <div className="text-sm font-bold text-[#0B1835]">
+                {mode === 'live' ? 'No live Android alerts yet' : 'No demo alerts found'}
               </div>
-            ) : (
-              activeIncidents.map((inc) => (
+              <p className="text-xs text-[#475569]">
+                {mode === 'live'
+                  ? 'Send a Manual SOS from the Android app or switch to Demo to view synthetic records.'
+                  : 'Use the Demo Walkthrough to generate a simulated emergency.'}
+              </p>
+              {mode === 'live' && (
+                <button
+                  onClick={() => setMode('demo')}
+                  className="mt-1 inline-flex items-center gap-1 rounded-lg bg-[#081B3D] px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  View demo records
+                </button>
+              )}
+            </div>
+          ) : (
+            visibleIncidents.slice(0, 6).map((inc) => {
+              const isSelected = selectedId === inc.id;
+              return (
                 <div
                   key={inc.id}
                   onClick={() => setSelectedId(inc.id)}
-                  className={`p-3.5 cursor-pointer transition-colors hover:bg-slate-700/20 ${
-                    selectedId === inc.id ? 'bg-blue-600/10 border-l-2 border-l-blue-500' : ''
+                  className={`rounded-2xl border p-4 cursor-pointer transition-colors bg-white ${
+                    isSelected ? 'border-[#081B3D]' : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold font-mono">{inc.incident_code}</span>
-                    {inc.alert_type === 'manual_sos' ? (
-                      <span className="rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-bold text-red-400">
-                        URGENT · SOS
-                      </span>
-                    ) : (
-                      <SeverityBadge severity={inc.severity} />
-                    )}
-                  </div>
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-cyan-300 truncate">
-                      {inc.rider_label || 'Demo Rider'}
-                      {inc.device_label ? ` · ${inc.device_label}` : ''}
-                    </span>
-                    <StatusPill status={inc.status} />
-                  </div>
-                  <div className="mt-1 text-xs font-medium text-[var(--rn-text)] truncate">
-                    {inc.has_valid_location === false
-                      ? (inc.location_status === 'pending' ? 'Location Pending...' : 'Location Unavailable')
-                      : inc.location_name}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-[var(--rn-muted)]">
-                    <span>{formatIST(inc.detected_at)}</span>
-                    <span>·</span>
-                    <span className="text-slate-300 font-medium">{formatRelativeTime(inc.detected_at)}</span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
-                    <span className="rounded bg-blue-500/10 border border-blue-500/30 px-1.5 py-0.5 text-blue-300 font-medium">
-                      {formatAlertTypeLabel(inc.alert_type)}
-                    </span>
-                    <span className="inline-flex items-center gap-1 rounded bg-[var(--rn-bg)] border px-1.5 py-0.5 text-cyan-400">
-                      <Radio className="h-2.5 w-2.5" />
-                      {inc.transmission_method.replace(' (Simulated)', '')}
-                    </span>
-                    {inc.relay_hops > 0 && (
-                      <span className="rounded bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 text-amber-400">
-                        {inc.relay_hops} hop{inc.relay_hops > 1 ? 's' : ''}
-                      </span>
-                    )}
-                  </div>
-                  {inc.assigned_ambulance ? (
-                    <div className="mt-2 text-[10px] text-emerald-400 font-medium">
-                      Assigned (DEMO): {inc.assigned_ambulance.vehicle_code} · ETA ~{formatETA(inc.eta_minutes)}
+                  <div className="flex items-start gap-3">
+                    <div className="h-11 w-11 shrink-0 rounded-full bg-[#DC1019] text-white flex items-center justify-center font-extrabold text-xs">
+                      SOS
                     </div>
-                  ) : null}
-                  <div className="mt-2.5 flex items-center gap-2">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-[#0B1835] truncate">
+                          {inc.rider_label || 'Demo Rider'}
+                        </span>
+                        <span className="text-[11px] text-[#475569] shrink-0">
+                          {formatRelativeTime(inc.detected_at)}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#475569] mt-0.5">
+                        {formatAlertTypeLabel(inc.alert_type)}
+                      </div>
+                      <div className="mt-1 inline-flex items-center gap-1 text-xs text-[#475569]">
+                        <MapPin className="h-3.5 w-3.5 text-[#475569]" />
+                        <span>{transmissionShortLabel(inc.transmission_method)}</span>
+                        {inc.relay_hops > 0 && (
+                          <span className="text-[#FF7300] font-semibold">• {inc.relay_hops} hop</span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[#64748B] mt-0.5">
+                        {formatIST(inc.detected_at)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex justify-end">
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
                         navigate(`/app/incidents?id=${inc.id}`);
                       }}
-                      className="flex-1 rounded-lg border bg-[var(--rn-bg)] px-2.5 py-1.5 text-[11px] font-medium hover:border-blue-500/50"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF7300] hover:bg-[#e56700] px-4 py-2 text-xs font-bold text-white transition-colors"
                     >
-                      View Details
+                      View details <ArrowRight className="h-3.5 w-3.5" />
                     </button>
-                    {!inc.assigned_ambulance && (
-                      <button
-                        disabled={dispatchingId === inc.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleQuickDispatch(inc);
-                        }}
-                        className="flex-1 rounded-lg bg-[#2563EB] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-500 disabled:opacity-50"
-                      >
-                        {dispatchingId === inc.id ? 'Assigning...' : 'Dispatch Ambulance'}
-                      </button>
-                    )}
                   </div>
                 </div>
-              ))
-            )}
-          </div>
+              );
+            })
+          )}
         </div>
       </div>
 
-      {/* Bottom Charts & Activity */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 rn-card p-4">
-          <div className="text-xs font-semibold mb-0.5">Emergency Trend (Last 14 Days)</div>
-          <div className="text-[10px] text-[var(--rn-muted)] mb-3">Calculated dynamically from stored incident events</div>
-          <div className="h-52">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={analytics?.trends || []}>
-                <defs>
-                  <linearGradient id="trGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#2563EB" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#2563EB" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#273449" />
-                <XAxis dataKey="date" stroke="#94A3B8" fontSize={10} />
-                <YAxis stroke="#94A3B8" fontSize={10} allowDecimals={false} />
-                <Tooltip contentStyle={{ background: '#111827', border: '1px solid #273449', borderRadius: 10, fontSize: 11 }} />
-                <Area type="monotone" dataKey="total" name="Total" stroke="#2563EB" strokeWidth={2} fill="url(#trGrad)" />
-                <Area type="monotone" dataKey="critical" name="Critical/Severe" stroke="#EF4444" strokeWidth={1.8} fill="none" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-        <div className="lg:col-span-3 rn-card p-4">
-          <div className="text-xs font-semibold mb-0.5">Severity Distribution</div>
-          <div className="text-[10px] text-[var(--rn-muted)] mb-2">Experimental ML estimates</div>
-          <div className="h-44">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={analytics?.severity_distribution || []}
-                  dataKey="value"
-                  nameKey="name"
-                  innerRadius={42}
-                  outerRadius={68}
-                  paddingAngle={3}
-                >
-                  {(analytics?.severity_distribution || []).map((_, idx) => (
-                    <Cell key={idx} fill={SEV_COLORS[idx % SEV_COLORS.length]} />
-                  ))}
-                </Pie>
-                <Tooltip contentStyle={{ background: '#111827', border: '1px solid #273449', borderRadius: 10, fontSize: 11 }} />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="grid grid-cols-2 gap-1 text-[10px]">
-            {(analytics?.severity_distribution || []).map((s, idx) => (
-              <div key={s.name} className="flex items-center justify-between gap-1 text-[var(--rn-muted)]">
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full" style={{ background: SEV_COLORS[idx] }} />
-                  {s.name}
-                </span>
-                <span className="font-mono text-[var(--rn-text)]">{s.value}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="lg:col-span-4 rn-card p-4 flex flex-col">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <div className="text-xs font-semibold">Recent Incidents</div>
-              <div className="text-[10px] text-[var(--rn-muted)]">Latest stored events</div>
+      {/* Expandable Summary Metrics & Demo Walkthrough Controls */}
+      <div className="rounded-xl border border-[#E2E8F0] bg-white overflow-hidden">
+        <button
+          onClick={() => setMoreOpen((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold text-[#0B1835] hover:bg-[#F5F7FA]"
+        >
+          <span>System summary &amp; demo controls</span>
+          <ChevronDown className={`h-4 w-4 text-[#475569] transition-transform ${moreOpen ? 'rotate-180' : ''}`} />
+        </button>
+        {moreOpen && (
+          <div className="border-t border-[#E2E8F0] p-4 space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+              <StatTile label="Active" value={kpis?.active_emergencies ?? 0} />
+              <StatTile label="Critical" value={kpis?.critical_incidents ?? 0} />
+              <StatTile label="Demo Amb." value={`${kpis?.available_ambulances ?? 0}/${kpis?.total_ambulances ?? 0}`} />
+              <StatTile label="Demo Hosp." value={`${kpis?.trauma_ready_hospitals ?? 0}/${kpis?.total_hospitals ?? 0}`} />
+              <StatTile label="Avg Dispatch" value={`${kpis?.avg_dispatch_seconds ?? 0}s`} />
+              <StatTile label="Resolved" value={kpis?.resolved_incidents ?? 0} />
             </div>
-            <button
-              onClick={() => navigate('/app/incidents')}
-              className="text-[11px] text-cyan-400 hover:underline inline-flex items-center gap-1"
-            >
-              View all <ArrowRight className="h-3 w-3" />
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => navigate('/app/simulator')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#081B3D] px-3.5 py-2 text-xs font-bold text-white"
+              >
+                <FlaskConical className="h-3.5 w-3.5" /> Run Complete Emergency Demo
+              </button>
+              <button
+                onClick={() => navigate('/app/analytics')}
+                className="rounded-lg border border-[#E2E8F0] px-3.5 py-2 text-xs font-semibold text-[#0B1835] hover:bg-[#F5F7FA]"
+              >
+                Open Analytics
+              </button>
+              <button
+                onClick={() => navigate('/app/relay')}
+                className="rounded-lg border border-[#E2E8F0] px-3.5 py-2 text-xs font-semibold text-[#0B1835] hover:bg-[#F5F7FA]"
+              >
+                Open Relay Visualizer
+              </button>
+            </div>
           </div>
-          <div className="flex-1 overflow-x-auto">
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="border-b text-left text-[var(--rn-muted)]">
-                  <th className="pb-2 font-medium">ID</th>
-                  <th className="pb-2 font-medium">Severity</th>
-                  <th className="pb-2 font-medium">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {incidents.slice(0, 6).map((inc) => (
-                  <tr
-                    key={inc.id}
-                    onClick={() => navigate(`/app/incidents?id=${inc.id}`)}
-                    className="cursor-pointer hover:bg-slate-700/20"
-                  >
-                    <td className="py-2 font-mono font-medium">{inc.incident_code}</td>
-                    <td className="py-2"><SeverityBadge severity={inc.severity} /></td>
-                    <td className="py-2"><StatusPill status={inc.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );
 };
+
+const StatTile: React.FC<{ label: string; value: string | number }> = ({ label, value }) => (
+  <div className="rounded-xl bg-[#F5F7FA] px-3 py-2.5 border border-[#E2E8F0]">
+    <div className="text-[10px] font-semibold uppercase text-[#475569]">{label}</div>
+    <div className="text-lg font-extrabold text-[#0B1835] mt-0.5 tabular-nums">{value}</div>
+  </div>
+);
