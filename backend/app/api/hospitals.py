@@ -17,8 +17,10 @@ from app.schemas.dto import (
     HospitalRecommendRequest,
 )
 from app.services.audit_service import add_incident_history, push_notification, record_audit
+from app.services.facility_discovery import discover_nearby_facilities
 from app.services.hospital_engine import recommend_hospitals
 from app.utils.geo import estimate_eta_minutes, estimate_road_distance_km
+from app.utils.time_utils import to_utc_iso
 from app.websocket.manager import ws_manager
 
 router = APIRouter(prefix="/hospitals", tags=["Hospitals"])
@@ -51,9 +53,19 @@ def _serialize_hospital(h: Hospital) -> dict:
         "neurologist_on_call": a.neurologist_on_call if a else False,
         "orthopedist_on_call": a.orthopedist_on_call if a else False,
         "specialists_summary": a.specialists_summary if a else "",
-        "availability_updated_at": a.updated_at.isoformat() if (a and a.updated_at) else None,
+        "availability_updated_at": to_utc_iso(a.updated_at) if (a and a.updated_at) else None,
         "is_synthetic_data": True,
     }
+
+
+@router.get("/nearby")
+def get_nearby_unverified_facilities(
+    latitude: float = Query(..., ge=-90, le=90),
+    longitude: float = Query(..., ge=-180, le=180),
+    limit: int = Query(default=12, ge=1, le=30),
+):
+    """Discover nearby hospital locations via cached, privacy-coarsened OpenStreetMap Overpass."""
+    return discover_nearby_facilities(latitude, longitude, limit=limit, allow_network=True)
 
 
 @router.get("")
@@ -115,8 +127,8 @@ def list_hospital_requests(
                 "distance_km": r.distance_km,
                 "is_override": r.is_override,
                 "rejection_reason": r.rejection_reason,
-                "requested_at": r.requested_at.isoformat() if r.requested_at else None,
-                "responded_at": r.responded_at.isoformat() if r.responded_at else None,
+                "requested_at": to_utc_iso(r.requested_at),
+                "responded_at": to_utc_iso(r.responded_at),
             }
         )
     return {"items": items, "total": len(items)}

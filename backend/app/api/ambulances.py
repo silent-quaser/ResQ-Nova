@@ -18,6 +18,7 @@ from app.schemas.dto import (
 )
 from app.services.audit_service import add_incident_history, push_notification, record_audit
 from app.utils.geo import estimate_eta_minutes, estimate_road_distance_km, get_route_with_fallback
+from app.utils.time_utils import to_utc_iso
 from app.websocket.manager import ws_manager
 
 router = APIRouter(prefix="/ambulances", tags=["Ambulances"])
@@ -48,7 +49,8 @@ def _serialize_ambulance(a: Ambulance, db: Session | None = None) -> dict:
         "status": a.status,
         "equipment_list": a.equipment_list or [],
         "active_incident_id": a.active_incident_id,
-        "updated_at": a.updated_at.isoformat() if a.updated_at else None,
+        "is_demo_fleet": True,
+        "updated_at": to_utc_iso(a.updated_at),
     }
     if db and a.active_incident_id:
         inc = db.query(Incident).filter(Incident.id == a.active_incident_id).first()
@@ -129,7 +131,19 @@ def find_nearest_ambulance(
     ranked.sort(key=lambda r: r["_rank_score"])
     for r in ranked:
         r.pop("_rank_score", None)
-    return {"nearest": ranked[0], "candidates": ranked[:5]}
+    nearest = ranked[0]
+    distance_warning = None
+    if nearest["distance_km"] > 60.0:
+        distance_warning = (
+            f"All simulated Chennai demo ambulances are over 60 km away "
+            f"(nearest: {nearest['distance_km']:.1f} km). These are synthetic demo vehicles — not real nearby ambulances."
+        )
+    return {
+        "nearest": nearest,
+        "candidates": ranked[:5],
+        "is_demo_fleet": True,
+        "distance_warning": distance_warning,
+    }
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -277,6 +291,11 @@ def assign_ambulance(
         "eta_minutes": eta_min,
         "route_coords": coords,
         "route_source": route_source,
+        "is_demo_fleet": True,
+        "distance_warning": (
+            f"Simulated Chennai demo vehicle is {dist_km:.1f} km from this incident (DEMO DATA ONLY)."
+            if dist_km > 60.0 else None
+        ),
     }
     ws_manager.broadcast_sync("ambulance_assigned", data)
     return data

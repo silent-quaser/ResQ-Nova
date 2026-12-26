@@ -1,119 +1,256 @@
 package com.novaminds.resqnova
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
+import androidx.core.content.ContextCompat
+import com.novaminds.resqnova.ui.components.DemoModeBanner
+import com.novaminds.resqnova.ui.screens.CrashConfirmationScreen
+import com.novaminds.resqnova.ui.screens.HistoryScreen
+import com.novaminds.resqnova.ui.screens.HomeScreen
+import com.novaminds.resqnova.ui.screens.RelayScreen
+import com.novaminds.resqnova.ui.screens.RideScreen
+import com.novaminds.resqnova.ui.screens.SettingsScreen
+import com.novaminds.resqnova.ui.theme.NavyContainer
+import com.novaminds.resqnova.ui.theme.NavyPrimary
+import com.novaminds.resqnova.ui.theme.NeutralBg
+import com.novaminds.resqnova.ui.theme.ResQNovaTheme
+import com.novaminds.resqnova.ui.theme.SurfaceWhite
+import com.novaminds.resqnova.ui.viewmodel.MainViewModel
 
 /**
- * ResQ-Nova Native Android Prototype (Kotlin + Jetpack Compose)
+ * ResQ-Nova Native Android Application (Kotlin + Jetpack Compose + MVVM)
  * Team Nova Minds — Road Safety Hackathon 2027, IIT Madras
  *
- * SAFETY NOTICE: Prototype only. Never dials real 112/108 or sends live SMS.
- * Physical multi-device testing is required for Google Nearby Connections P2P relay.
+ * SAFETY NOTICE: Demonstration prototype only. Never dials real 112/108 or sends live SMS.
  */
 class MainActivity : ComponentActivity() {
+    private val viewModel: MainViewModel by viewModels()
+    private var permissionsGrantedState = mutableStateOf(false)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        permissionsGrantedState.value = hasCorePermissions()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        permissionsGrantedState.value = hasCorePermissions()
+
         setContent {
-            ResQNovaRiderScreen()
+            ResQNovaTheme {
+                ResQNovaApp(
+                    viewModel = viewModel,
+                    permissionsGranted = permissionsGrantedState.value,
+                    onRequestPermissions = { requestRequiredPermissions() }
+                )
+            }
         }
+    }
+
+    private fun requiredPermissions(): Array<String> {
+        val list = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            list.add(Manifest.permission.POST_NOTIFICATIONS)
+            list.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            list.add(Manifest.permission.BLUETOOTH_SCAN)
+            list.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            list.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        return list.toTypedArray()
+    }
+
+    private fun hasCorePermissions(): Boolean = requiredPermissions().all {
+        ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestRequiredPermissions() {
+        permissionLauncher.launch(requiredPermissions())
     }
 }
 
 @Composable
-fun ResQNovaRiderScreen() {
-    var monitoring by remember { mutableStateOf(true) }
-    var countdownActive by remember { mutableStateOf(false) }
-    var secondsLeft by remember { mutableIntStateOf(20) }
-    var statusText by remember { mutableStateOf("Monitoring active (Foreground Service)") }
+private fun ResQNovaApp(
+    viewModel: MainViewModel,
+    permissionsGranted: Boolean,
+    onRequestPermissions: () -> Unit
+) {
+    val telemetry by viewModel.telemetry.collectAsState()
+    val isOnline by viewModel.isOnline.collectAsState()
+    val relayState by viewModel.relayState.collectAsState()
+    val alerts by viewModel.alerts.collectAsState()
+    val pendingCount by viewModel.pendingCount.collectAsState()
+    val rides by viewModel.rides.collectAsState()
+    val relayLogs by viewModel.relayLogs.collectAsState()
+    val confirmation by viewModel.confirmation.collectAsState()
+    val settingsState by viewModel.settingsState.collectAsState()
+    val backendCheck by viewModel.backendCheck.collectAsState()
+    val toast by viewModel.toastMessage.collectAsState()
 
-    LaunchedEffect(countdownActive, secondsLeft) {
-        if (countdownActive && secondsLeft > 0) {
-            delay(1000)
-            secondsLeft -= 1
-        } else if (countdownActive && secondsLeft == 0) {
-            countdownActive = false
-            statusText = "Demo Alert Queued (Encrypted) — Ready for 3-Level Relay"
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(toast) {
+        toast?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearToast()
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0B1220))
-            .padding(20.dp)
-    ) {
-        if (!countdownActive) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text("ResQ-Nova Rider", color = Color(0xFFF8FAFC), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                Text(statusText, color = Color(0xFF06B6D4), fontSize = 13.sp)
+    if (confirmation.active) {
+        CrashConfirmationScreen(
+            state = confirmation,
+            onIAmSafe = { viewModel.cancelIAmSafe() },
+            onSendSosNow = { viewModel.confirmSendSosNow() }
+        )
+        return
+    }
 
-                Surface(color = Color(0xFF172033), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("GPS / IMU STATUS", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                        Text(if (monitoring) "ACTIVE" else "PAUSED", color = if (monitoring) Color(0xFF10B981) else Color(0xFFF59E0B), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
-                        Spacer(Modifier.height(10.dp))
-                        Button(onClick = { monitoring = !monitoring }) {
-                            Text(if (monitoring) "Pause Monitoring" else "Start Ride Monitoring")
-                        }
-                    }
-                }
+    val navLabels = listOf("Home", "Ride", "Relay", "History", "Settings")
 
-                Spacer(Modifier.weight(1f))
-
-                Button(
-                    onClick = {
-                        secondsLeft = 20
-                        countdownActive = true
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().height(60.dp)
-                ) {
-                    Text("MANUAL SOS / TEST CRASH COUNTDOWN", fontWeight = FontWeight.Bold)
+    Scaffold(
+        containerColor = NeutralBg,
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = NavyPrimary,
+                    contentColor = Color.White
+                )
+            }
+        },
+        topBar = { DemoModeBanner() },
+        bottomBar = {
+            NavigationBar(containerColor = SurfaceWhite) {
+                navLabels.forEachIndexed { idx, label ->
+                    NavigationBarItem(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        icon = {
+                            Text(
+                                text = label.take(1),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            )
+                        },
+                        label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = NavyPrimary,
+                            selectedTextColor = NavyPrimary,
+                            indicatorColor = NavyContainer
+                        )
+                    )
                 }
             }
-        } else {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("POSSIBLE CRASH DETECTED", color = Color(0xFFEF4444), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Text("$secondsLeft", color = Color.White, fontSize = 64.sp, fontWeight = FontWeight.ExtraBold)
-                Text("seconds until demo alert is queued", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                Spacer(Modifier.height(24.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = {
-                            countdownActive = false
-                            statusText = "Cancelled safely by rider (I Am Safe)"
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                when (selectedTab) {
+                    0 -> HomeScreen(
+                        telemetry = telemetry,
+                        isOnline = isOnline,
+                        relayState = relayState,
+                        volunteerRelayEnabled = settingsState.volunteerRelayEnabled,
+                        pendingAlerts = pendingCount,
+                        rides = rides,
+                        onStartRide = {
+                            if (!telemetry.isMonitoring) viewModel.startRide()
+                            selectedTab = 1
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
-                    ) { Text("I Am Safe") }
-                    Button(
-                        onClick = {
-                            countdownActive = false
-                            statusText = "SOS Queued Immediately (Demo)"
+                        onManualSos = { viewModel.triggerManualSosDemo() },
+                        onOpenRelay = { selectedTab = 2 }
+                    )
+
+                    1 -> RideScreen(
+                        telemetry = telemetry,
+                        onStartRide = {
+                            onRequestPermissions()
+                            viewModel.startRide()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
-                    ) { Text("Send SOS Now") }
+                        onPauseResume = { viewModel.pauseOrResumeRide() },
+                        onEndRide = { viewModel.endRide() },
+                        onSimulateCrash = { sev -> viewModel.triggerSimulatedCrash(sev) }
+                    )
+
+                    2 -> RelayScreen(
+                        isOnline = isOnline,
+                        volunteerRelayEnabled = settingsState.volunteerRelayEnabled,
+                        relayState = relayState,
+                        alerts = alerts,
+                        relayLogs = relayLogs,
+                        onToggleVolunteerRelay = { enabled ->
+                            if (enabled) onRequestPermissions()
+                            viewModel.toggleVolunteerRelay(enabled)
+                        },
+                        onStartScan = {
+                            onRequestPermissions()
+                            viewModel.startNearbyScan()
+                        },
+                        onStopRadio = { viewModel.stopNearby() },
+                        onConnectPeer = { id, name -> viewModel.connectToPeer(id, name) },
+                        onAcceptConnection = { viewModel.acceptPendingConnection() },
+                        onRejectConnection = { viewModel.rejectPendingConnection() },
+                        onBroadcastPacket = { pkt -> viewModel.startNearbyBroadcastForPacket(pkt) },
+                        onSendToConnected = { pkt -> viewModel.sendPacketToConnectedPeer(pkt) },
+                        onRetryUpload = { viewModel.retryQueueUpload() }
+                    )
+
+                    3 -> HistoryScreen(
+                        alerts = alerts,
+                        rides = rides,
+                        onRetryUpload = { viewModel.retryQueueUpload() },
+                        onCheckStatus = { pkt -> viewModel.checkPacketStatusOnBackend(pkt) }
+                    )
+
+                    4 -> SettingsScreen(
+                        settingsState = settingsState,
+                        backendCheck = backendCheck,
+                        permissionsGranted = permissionsGranted,
+                        onUpdateBackendUrl = { url -> viewModel.updateBackendUrl(url) },
+                        onUpdateProfile = { r, d -> viewModel.updateProfile(r, d) },
+                        onTestConnection = { viewModel.testBackendConnection() },
+                        onRequestPermissions = onRequestPermissions
+                    )
                 }
             }
         }

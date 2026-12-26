@@ -12,6 +12,7 @@ from app.messaging.mqtt_adapter import mqtt_adapter
 from app.models.entities import AuditLog, Notification, Rider
 from app.schemas.dto import NotificationMarkReadRequest
 from app.services.ml_service import ml_service
+from app.utils.time_utils import to_utc_iso
 from app.websocket.manager import ws_manager
 
 router = APIRouter(prefix="/system", tags=["System"])
@@ -57,7 +58,7 @@ def list_notifications(
                 "message": n.message,
                 "is_read": n.is_read,
                 "is_mock_external": n.is_mock_external,
-                "created_at": n.created_at.isoformat() if n.created_at else None,
+                "created_at": to_utc_iso(n.created_at),
             }
             for n in items
         ],
@@ -97,7 +98,7 @@ def list_audit_logs(
                 "entity_id": a.entity_id,
                 "details": a.details or {},
                 "ip_address": a.ip_address,
-                "created_at": a.created_at.isoformat() if a.created_at else None,
+                "created_at": to_utc_iso(a.created_at),
             }
             for a in items
         ],

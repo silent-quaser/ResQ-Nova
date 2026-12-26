@@ -1,0 +1,8 @@
+{
+  "key_id": "rk-bea8e89bfdae5565",
+  "scheme": "RSA-OAEP-256+AES-256-GCM",
+  "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyo6odnMth6pFzQZauZYd\nsAl/NLm/LLg6cdpMNXb/TjUA1b6PjtOv+XGjZKamXcE+5dkOrNLYXt+wQJiuMOdJ\nM7AGuIpJhx8Fax0u9bFAvJr6yg7Ah/srV3YcaH/fBADNB3Pgg35+fp6fFKbRuySu\nxXPmyLQMhGAZO+HyJHpBjeKrD6dtSDMk56Xtk5dMpIQ2++XOgcarHfpExn+KeOjb\nkHDRixtjsC0RDtlCYrYicsjRtFRFZTafQAp7MxEa/FD7iDVyEpl71cPXr6HqkCrU\nB1hwwfMFDNHwmzsKCXxeqKxxie3YBVqnb6XJU/mBwz6ZkGKtQlVmlSVC4EG516i9\n7wIDAQAB\n-----END PUBLIC KEY-----\n",
+  "public_key_spki_b64": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyo6odnMth6pFzQZauZYdsAl/NLm/LLg6cdpMNXb/TjUA1b6PjtOv+XGjZKamXcE+5dkOrNLYXt+wQJiuMOdJM7AGuIpJhx8Fax0u9bFAvJr6yg7Ah/srV3YcaH/fBADNB3Pgg35+fp6fFKbRuySuxXPmyLQMhGAZO+HyJHpBjeKrD6dtSDMk56Xtk5dMpIQ2++XOgcarHfpExn+KeOjbkHDRixtjsC0RDtlCYrYicsjRtFRFZTafQAp7MxEa/FD7iDVyEpl71cPXr6HqkCrUB1hwwfMFDNHwmzsKCXxeqKxxie3YBVqnb6XJU/mBwz6ZkGKtQlVmlSVC4EG516i97wIDAQAB",
+  "private_key_stored_on_client": false,
+  "note": "Demo RSA-2048 public key. Private key remains exclusively on the backend."
+}

@@ -65,5 +65,16 @@ The web demo needs a running server. Turning off its network switches changes a 
 - [Public demo](https://resqnova-1.onrender.com/) and [original source](https://github.com/Jeevankumardhamodharan/ResQnova). The public site may run the earlier version. Use the extracted project for the fixes described in the verification notes.
 - [Recording guide](docs/DEMO_AND_JUDGES.md). The video has not yet been recorded.
 
-## 8. Team
+## 8. Hybrid Android Extension (Updated Prototype)
+The existing web simulator above is preserved unchanged. In addition, the `android/` directory now contains a complete Kotlin + Jetpack Compose + Material 3 + MVVM application integrated with the FastAPI backend:
+- **Build & Setup:** [ANDROID_SETUP.md](ANDROID_SETUP.md) (compiled artifact: `apk/app-debug.apk` in the audit bundle)
+- **Two-Device Offline Relay Guide:** [TWO_DEVICE_TESTING.md](TWO_DEVICE_TESTING.md) (Google Nearby Connections `Strategy.P2P_CLUSTER`, explicit 4-digit consent, Room queue, WorkManager backoff)
+- **Cryptographic Key Setup:** [KEY_SETUP.md](KEY_SETUP.md) (`RSA-OAEP-256 + AES-256-GCM`; only the public key is bundled on Android)
+- **API Additions:** [API_CHANGES.md](API_CHANGES.md)
+- **Automated Test Results & Limitations:** [TEST_RESULTS.md](TEST_RESULTS.md)
+- **Status Report & 2-Minute Demo Script:** [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md)
+
+Note: Automated backend (`18/18`), frontend (`3/3`), ML parity (`6` reference vectors), and Android unit tests (`9/9`) passed locally. Two-device physical Nearby Connections relay and live handset IMU/GPS tests remain pending physical Android hardware.
+
+## 9. Team
 **Jeevan Kumar D and Naveen SK** contributed equally as Team Nova Minds. We share responsibility for the crash-detection experiments, relay and dispatch prototype, testing and presentation.

@@ -50,8 +50,8 @@ class IncidentCreateRequest(BaseModel):
     description: str = ""
     location_name: str = Field(..., min_length=2, max_length=200)
     corridor: str = "OMR Corridor"
-    latitude: float = Field(..., ge=-90, le=90)
-    longitude: float = Field(..., ge=-180, le=180)
+    latitude: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitude: Optional[float] = Field(default=None, ge=-180, le=180)
     severity: Optional[str] = None
     alert_source: str = "On-Device ML (Simulated)"
     transmission_method: str = "Internet (FastAPI/MQTT)"
@@ -60,6 +60,25 @@ class IncidentCreateRequest(BaseModel):
     sensor_data: Optional[SensorInput] = None
     internet_available: bool = True
     sms_available: bool = True
+    # Optional backward-compatible fields for native Android hybrid integration
+    packet_id: Optional[str] = Field(default=None, max_length=80)
+    location_accuracy_m: Optional[float] = Field(default=None, ge=0, le=50000)
+    location_status: Optional[str] = Field(default=None, max_length=32)  # locked | pending | unavailable
+    client_timestamp: Optional[str] = Field(default=None, max_length=64)
+    is_real_relay: bool = False
+    relay_node_path: Optional[List[str]] = None
+    inference_source: Optional[str] = Field(default=None, max_length=80)
+    rider_label: Optional[str] = Field(default=None, max_length=120)
+    device_label: Optional[str] = Field(default=None, max_length=120)
+    alert_type: Optional[str] = Field(default=None, max_length=40)  # manual_sos | auto_sensor_ml | simulated_crash | synthetic_replay | heuristic_fallback
+
+
+class IncidentLocationUpdateRequest(BaseModel):
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    location_accuracy_m: Optional[float] = Field(default=None, ge=0, le=50000)
+    location_name: Optional[str] = Field(default=None, max_length=200)
+    location_status: str = Field(default="locked", max_length=32)
 
 
 class IncidentStatusUpdateRequest(BaseModel):
@@ -168,6 +187,23 @@ class RelayForwardRequest(BaseModel):
 class RelayAckRequest(BaseModel):
     packet_id: str
     notes: str = "Server verified HMAC signature and queued dispatcher notification."
+
+
+class EncryptedEnvelopeUploadRequest(BaseModel):
+    packet_id: str = Field(..., min_length=4, max_length=80)
+    scheme: str = Field(default="RSA-OAEP-256+AES-256-GCM", max_length=60)
+    key_id: str = Field(..., min_length=4, max_length=64)
+    encrypted_key_b64: str = Field(..., min_length=16)
+    iv_b64: str = Field(..., min_length=12)
+    ciphertext_b64: str = Field(..., min_length=16)
+    hop_count: int = Field(default=1, ge=0, le=10)
+    max_hops: int = Field(default=5, ge=1, le=10)
+    ttl_seconds: int = Field(default=3600, ge=10, le=86400)
+    created_at_ms: int = Field(..., gt=0)
+    expires_at_ms: int = Field(..., gt=0)
+    relay_node_path: List[str] = Field(default_factory=list)
+    transport: str = Field(default="Google Nearby Connections (P2P)", max_length=80)
+    is_simulated: bool = False
 
 
 # --- Simulation ---

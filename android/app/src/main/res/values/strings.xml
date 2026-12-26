@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ResQ-Nova</string>
+    <string name="demo_banner">DEMO MODE — No real 112/108 or hospital calls</string>
+</resources>

@@ -26,9 +26,9 @@ import {
 } from 'recharts';
 import { EmergencyMap } from '@/components/EmergencyMap';
 import { KpiCard, SeverityBadge, StatusPill, LoadingSkeleton } from '@/components/ui/Primitives';
-import { api, formatRelativeTime } from '@/services/api';
+import { api, formatAlertTypeLabel, formatETA, formatIST, formatRelativeTime } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
-import type { Ambulance as AmbType, DashboardAnalytics, Hospital as HospType, Incident } from '@/types';
+import type { Ambulance as AmbType, DashboardAnalytics, Hospital as HospType, Incident, NearbyUnverifiedFacility } from '@/types';
 
 const SEV_COLORS = ['#EF4444', '#F97316', '#F59E0B', '#06B6D4'];
 
@@ -36,6 +36,7 @@ export const DashboardOverview: React.FC = () => {
   const [analytics, setAnalytics] = useState<DashboardAnalytics | null>(null);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [hospitals, setHospitals] = useState<HospType[]>([]);
+  const [nearbyFacilities, setNearbyFacilities] = useState<NearbyUnverifiedFacility[]>([]);
   const [ambulances, setAmbulances] = useState<AmbType[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,16 +74,45 @@ export const DashboardOverview: React.FC = () => {
     return () => clearInterval(id);
   }, [loadAll]);
 
+  // Fetch nearby unverified OSM hospitals when selected incident is outside Chennai demo region
+  useEffect(() => {
+    const sel = incidents.find((i) => i.id === selectedId);
+    if (!sel || sel.has_valid_location === false || sel.latitude === null || sel.longitude === null) {
+      setNearbyFacilities([]);
+      return;
+    }
+    const approxChennaiDist = Math.hypot(sel.latitude - 12.95, sel.longitude - 80.14) * 111;
+    if (approxChennaiDist <= 60) {
+      setNearbyFacilities([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .get(`/hospitals/nearby?latitude=${sel.latitude}&longitude=${sel.longitude}&limit=12`)
+      .then((res) => {
+        if (!cancelled) setNearbyFacilities(res.data?.facilities || []);
+      })
+      .catch(() => {
+        if (!cancelled) setNearbyFacilities([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, incidents]);
+
   const activeIncidents = incidents.filter((i) => i.is_active);
 
   const handleQuickDispatch = async (inc: Incident) => {
     setDispatchingId(inc.id);
     try {
       const { data } = await api.post('/ambulances/assign', { incident_id: inc.id });
+      const etaLabel = formatETA(data.eta_minutes);
       addToast(
-        'Ambulance Dispatched',
-        `${data.ambulance.vehicle_code} assigned to ${inc.incident_code} (ETA ~${Math.round(data.eta_minutes)} min)`,
-        'success'
+        'Demo Ambulance Assigned',
+        data.distance_warning
+          ? `${data.ambulance.vehicle_code} (${etaLabel}) — ${data.distance_warning}`
+          : `${data.ambulance.vehicle_code} assigned to ${inc.incident_code} (ETA ~${etaLabel})`,
+        data.distance_warning ? 'warning' : 'success'
       );
       await loadAll();
     } catch (err: any) {
@@ -187,6 +217,7 @@ export const DashboardOverview: React.FC = () => {
           <EmergencyMap
             incidents={activeIncidents.length > 0 ? activeIncidents : incidents.slice(0, 10)}
             hospitals={hospitals}
+            nearbyFacilities={nearbyFacilities}
             ambulances={ambulances}
             selectedIncidentId={selectedId}
             onSelectIncident={(inc) => setSelectedId(inc.id)}
@@ -222,28 +253,48 @@ export const DashboardOverview: React.FC = () => {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold font-mono">{inc.incident_code}</span>
-                    <SeverityBadge severity={inc.severity} />
+                    {inc.alert_type === 'manual_sos' ? (
+                      <span className="rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-bold text-red-400">
+                        URGENT · SOS
+                      </span>
+                    ) : (
+                      <SeverityBadge severity={inc.severity} />
+                    )}
                   </div>
-                  <div className="mt-1 text-xs font-medium text-[var(--rn-text)] truncate">{inc.location_name}</div>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-cyan-300 truncate">
+                      {inc.rider_label || 'Demo Rider'}
+                      {inc.device_label ? ` · ${inc.device_label}` : ''}
+                    </span>
+                    <StatusPill status={inc.status} />
+                  </div>
+                  <div className="mt-1 text-xs font-medium text-[var(--rn-text)] truncate">
+                    {inc.has_valid_location === false
+                      ? (inc.location_status === 'pending' ? 'Location Pending...' : 'Location Unavailable')
+                      : inc.location_name}
+                  </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-[var(--rn-muted)]">
-                    <span>{inc.latitude.toFixed(4)}, {inc.longitude.toFixed(4)}</span>
+                    <span>{formatIST(inc.detected_at)}</span>
                     <span>·</span>
-                    <span>{formatRelativeTime(inc.detected_at)}</span>
+                    <span className="text-slate-300 font-medium">{formatRelativeTime(inc.detected_at)}</span>
                   </div>
-                  <div className="mt-1.5 flex items-center gap-1.5 text-[10px]">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span className="rounded bg-blue-500/10 border border-blue-500/30 px-1.5 py-0.5 text-blue-300 font-medium">
+                      {formatAlertTypeLabel(inc.alert_type)}
+                    </span>
                     <span className="inline-flex items-center gap-1 rounded bg-[var(--rn-bg)] border px-1.5 py-0.5 text-cyan-400">
                       <Radio className="h-2.5 w-2.5" />
                       {inc.transmission_method.replace(' (Simulated)', '')}
                     </span>
                     {inc.relay_hops > 0 && (
                       <span className="rounded bg-amber-500/10 border border-amber-500/30 px-1.5 py-0.5 text-amber-400">
-                        {inc.relay_hops} hops
+                        {inc.relay_hops} hop{inc.relay_hops > 1 ? 's' : ''}
                       </span>
                     )}
                   </div>
                   {inc.assigned_ambulance ? (
                     <div className="mt-2 text-[10px] text-emerald-400 font-medium">
-                      Assigned: {inc.assigned_ambulance.vehicle_code} · ETA ~{inc.eta_minutes?.toFixed(0) ?? '—'} min
+                      Assigned (DEMO): {inc.assigned_ambulance.vehicle_code} · ETA ~{formatETA(inc.eta_minutes)}
                     </div>
                   ) : null}
                   <div className="mt-2.5 flex items-center gap-2">

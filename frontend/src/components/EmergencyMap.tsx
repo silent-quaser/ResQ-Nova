@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { Maximize2, Minimize2, Crosshair, Layers } from 'lucide-react';
-import type { Ambulance, Hospital, Incident } from '@/types';
+import type { Ambulance, Hospital, Incident, NearbyUnverifiedFacility } from '@/types';
+import { formatETA } from '@/services/api';
 import { SeverityBadge } from './ui/Primitives';
 
 const CHENNAI_CENTER: [number, number] = [12.95, 80.14];
@@ -34,6 +35,7 @@ const MapController: React.FC<{ center: [number, number]; zoom?: number }> = ({ 
 interface EmergencyMapProps {
   incidents: Incident[];
   hospitals: Hospital[];
+  nearbyFacilities?: NearbyUnverifiedFacility[];
   ambulances: Ambulance[];
   selectedIncidentId?: string | null;
   onSelectIncident?: (inc: Incident) => void;
@@ -43,6 +45,7 @@ interface EmergencyMapProps {
 export const EmergencyMap: React.FC<EmergencyMapProps> = ({
   incidents,
   hospitals,
+  nearbyFacilities = [],
   ambulances,
   selectedIncidentId,
   onSelectIncident,
@@ -56,15 +59,19 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
 
   const filteredIncidents = useMemo(
     () =>
-      incidents.filter((inc) =>
-        severityFilter === 'All' ? true : inc.severity.toLowerCase() === severityFilter.toLowerCase()
+      incidents.filter(
+        (inc) =>
+          inc.has_valid_location !== false &&
+          inc.latitude !== null &&
+          inc.longitude !== null &&
+          (severityFilter === 'All' ? true : inc.severity.toLowerCase() === severityFilter.toLowerCase())
       ),
     [incidents, severityFilter]
   );
 
   useEffect(() => {
     const sel = incidents.find((i) => i.id === selectedIncidentId);
-    if (sel) {
+    if (sel && sel.has_valid_location !== false && sel.latitude !== null && sel.longitude !== null) {
       setCenter([sel.latitude, sel.longitude]);
     }
   }, [selectedIncidentId, incidents]);
@@ -188,6 +195,25 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
               </Marker>
             ))}
 
+            {/* Nearby Unverified OSM Hospital Markers */}
+            {nearbyFacilities.map((f) => (
+              <Marker
+                key={f.facility_id}
+                position={[f.latitude, f.longitude]}
+                icon={createDivIcon('#F59E0B', 'H?')}
+              >
+                <Popup>
+                  <div className="text-xs space-y-1 min-w-[200px]">
+                    <div className="font-semibold">{f.name}</div>
+                    <div className="text-amber-400">Location: OpenStreetMap (Unverified)</div>
+                    <div className="text-slate-300">{f.address}</div>
+                    <div className="text-slate-300">~{f.distance_km.toFixed(1)} km · {formatETA(f.eta_minutes)} approx.</div>
+                    <div className="text-[10px] text-amber-300">Trauma / ICU / Beds: Unknown / Unverified</div>
+                  </div>
+                </Popup>
+              </Marker>
+            ))}
+
             {/* Ambulance Markers */}
             {ambulances.map((a) => (
               <Marker
@@ -203,7 +229,8 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
                     <div className="font-semibold">{a.vehicle_code} ({a.ambulance_type})</div>
                     <div className="text-slate-300">Driver: {a.driver_name}</div>
                     <div className="text-cyan-400">Status: {a.status}</div>
-                    {a.eta_minutes ? <div className="text-amber-400">ETA: ~{a.eta_minutes.toFixed(0)} min</div> : null}
+                    {a.eta_minutes ? <div className="text-amber-400">ETA: ~{formatETA(a.eta_minutes)}</div> : null}
+                    <div className="text-[10px] text-slate-400">DEMO FLEET (Synthetic)</div>
                   </div>
                 </Popup>
               </Marker>
@@ -213,7 +240,7 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
             {filteredIncidents.map((inc) => (
               <Marker
                 key={`inc-${inc.id}`}
-                position={[inc.latitude, inc.longitude]}
+                position={[inc.latitude as number, inc.longitude as number]}
                 icon={createDivIcon(
                   inc.severity === 'Critical' ? '#EF4444' : inc.severity === 'Severe' ? '#F97316' : inc.severity === 'Moderate' ? '#F59E0B' : '#06B6D4',
                   '!',
@@ -284,7 +311,7 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
                 return <circle key={`fa-${a.id}`} cx={p.x} cy={p.y} r="1.1" fill={a.status === 'Available' ? '#2563EB' : '#06B6D4'} />;
               })}
               {filteredIncidents.map((inc) => {
-                const p = project(inc.latitude, inc.longitude);
+                const p = project(inc.latitude as number, inc.longitude as number);
                 return (
                   <g key={`fi-${inc.id}`} onClick={() => onSelectIncident?.(inc)} style={{ cursor: 'pointer' }}>
                     <circle cx={p.x} cy={p.y} r="3" fill={inc.severity === 'Critical' ? '#EF4444' : '#F59E0B'} opacity="0.3" />
@@ -303,8 +330,9 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
         <div className="z-[400] absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-xl border bg-[#0B1220]/90 px-3 py-1.5 text-[10px] text-slate-300 backdrop-blur-sm">
           <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Critical</span>
           <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" /> Moderate/Severe</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Trauma Hospital</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Ambulance</span>
+          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Demo Hospital</span>
+          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> Nearby (Unverified)</span>
+          <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Demo Ambulance</span>
           <span className="inline-flex items-center gap-1"><span className="h-0.5 w-4 bg-cyan-400" /> Route</span>
         </div>
       </div>

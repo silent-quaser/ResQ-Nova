@@ -1,11 +1,13 @@
-"""Smart Hospital Recommendation Engine.
+"""Hybrid Location-Aware Hospital Recommendation Engine.
 
 Rules:
-1. Filter hospitals strictly by eligibility criteria (ED status, trauma level, beds/ICU, specialists)
-   according to estimated crash severity.
-2. Rank eligible hospitals by estimated travel time, capacity headroom, specialist match,
-   and data freshness — NOT blindly by straight-line distance.
-3. Return transparent human-readable recommendation explanations and disqualified reasons.
+1. Preserve synthetic Chennai hospital records and capability-based filtering for the original demo.
+2. NEVER silently recommend a distant hospital (e.g. Chennai, 330+ km away) as suitable for a
+   remote incident (e.g. Salem).
+3. For incidents outside the demo corridor (> max_eligible_distance_km), progressively discover
+   nearby real-world hospital locations via OpenStreetMap Overpass (cached & coarsened for privacy).
+4. Keep discovered unverified facilities strictly separate from verified/demo-modelled trauma
+   recommendations, and NEVER fabricate ICU, beds, specialists, or trauma readiness.
 """
 from __future__ import annotations
 
@@ -15,8 +17,11 @@ from typing import Any, Dict, List
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.entities import Hospital
+from app.services.facility_discovery import discover_nearby_facilities
 from app.utils.geo import estimate_eta_minutes, estimate_road_distance_km
+from app.utils.time_utils import ensure_utc, to_utc_iso
 
+MAX_DEMO_CORRIDOR_KM = 60.0
 
 SEVERITY_REQUIREMENTS = {
     "Critical": {
@@ -56,21 +61,29 @@ def recommend_hospitals(
     longitude: float,
     severity: str = "Severe",
     exclude_hospital_ids: List[str] | None = None,
+    max_distance_km: float = MAX_DEMO_CORRIDOR_KM,
+    discover_osm: bool = True,
 ) -> Dict[str, Any]:
     exclude_set = set(exclude_hospital_ids or [])
     req = SEVERITY_REQUIREMENTS.get(severity, SEVERITY_REQUIREMENTS["Moderate"])
     hospitals = db.query(Hospital).options(joinedload(Hospital.availability)).all()
 
-    eligible: List[Dict[str, Any]] = []
-    ineligible: List[Dict[str, Any]] = []
+    eligible_nearby: List[Dict[str, Any]] = []
+    ineligible_nearby: List[Dict[str, Any]] = []
+    distant_demo: List[Dict[str, Any]] = []
     now = datetime.now(timezone.utc)
 
     for h in hospitals:
         avail = h.availability
         dist_km = estimate_road_distance_km(latitude, longitude, h.latitude, h.longitude)
         eta_min = estimate_eta_minutes(dist_km)
+        is_distant = dist_km > max_distance_km
 
         disqualify_reasons: List[str] = []
+        if is_distant:
+            disqualify_reasons.append(
+                f"Too far ({dist_km:.1f} km away — outside {max_distance_km:.0f} km demo radius)"
+            )
         if h.id in exclude_set:
             disqualify_reasons.append("Excluded / previously declined request")
         if avail is None:
@@ -91,9 +104,7 @@ def recommend_hospitals(
             if req["require_neuro_or_ortho"] and not (avail.neurologist_on_call or h.has_neurosurgery):
                 disqualify_reasons.append("Neurosurgery not available for Critical incident")
 
-        updated_at = avail.updated_at if avail else h.created_at
-        if updated_at.tzinfo is None:
-            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        updated_at = ensure_utc(avail.updated_at if avail else h.created_at) or now
         freshness_min = max(0, int((now - updated_at).total_seconds() // 60))
 
         row: Dict[str, Any] = {
@@ -106,6 +117,7 @@ def recommend_hospitals(
             "longitude": h.longitude,
             "distance_km": dist_km,
             "eta_minutes": eta_min,
+            "eta_is_approximate": True,
             "trauma_level": h.trauma_level,
             "ed_status": avail.ed_status if avail else "Unknown",
             "available_beds": avail.available_beds if avail else 0,
@@ -120,20 +132,29 @@ def recommend_hospitals(
             "has_ct_mri": h.has_ct_mri,
             "has_neurosurgery": h.has_neurosurgery,
             "has_blood_bank": h.has_blood_bank,
-            "availability_updated_at": updated_at.isoformat(),
+            "availability_updated_at": to_utc_iso(updated_at),
             "freshness_minutes": freshness_min,
             "is_eligible": len(disqualify_reasons) == 0,
+            "is_verified_capability": False,
             "is_synthetic_data": True,
+            "data_source": "DEMO DATA (Synthetic Chennai Records)",
         }
 
-        if disqualify_reasons:
+        if is_distant:
             row["score"] = 0.0
             row["recommendation_rank"] = None
+            row["is_top_three"] = False
+            row["recommendation_reason"] = "Excluded: " + "; ".join(disqualify_reasons)
+            row["disqualify_reasons"] = disqualify_reasons
+            distant_demo.append(row)
+        elif disqualify_reasons:
+            row["score"] = 0.0
+            row["recommendation_rank"] = None
+            row["is_top_three"] = False
             row["recommendation_reason"] = "Ineligible: " + "; ".join(disqualify_reasons)
             row["disqualify_reasons"] = disqualify_reasons
-            ineligible.append(row)
+            ineligible_nearby.append(row)
         else:
-            # Lower ETA is better; reward ICU/bed headroom, specialist readiness, and fresh reports
             eta_score = max(0.0, 50.0 - eta_min * 1.4)
             trauma_bonus = {"Level 1": 22.0, "Level 2": 14.0, "Level 3": 8.0, "General": 3.0}.get(h.trauma_level, 0.0)
             icu_bonus = min(12.0, (avail.icu_available if avail else 0) * 2.0)
@@ -150,8 +171,8 @@ def recommend_hospitals(
                 1,
             )
             reasons = [
-                f"{h.trauma_level} trauma-ready",
-                f"~{eta_min:.0f} min ETA ({dist_km:.1f} km)",
+                f"{h.trauma_level} trauma-ready (DEMO)",
+                f"~{eta_min:.0f} min approx. ETA ({dist_km:.1f} km)",
                 f"{avail.icu_available} ICU / {avail.available_beds} beds",
             ]
             if avail.neurologist_on_call and severity in ("Critical", "Severe"):
@@ -164,29 +185,73 @@ def recommend_hospitals(
             row["score"] = total_score
             row["recommendation_reason"] = " · ".join(reasons)
             row["disqualify_reasons"] = []
-            eligible.append(row)
+            eligible_nearby.append(row)
 
-    # Sort eligible by composite score desc, then ETA asc
-    eligible.sort(key=lambda r: (-r["score"], r["eta_minutes"]))
-    for idx, row in enumerate(eligible, start=1):
+    eligible_nearby.sort(key=lambda r: (-r["score"], r["eta_minutes"]))
+    for idx, row in enumerate(eligible_nearby, start=1):
         row["recommendation_rank"] = idx
         row["is_top_three"] = idx <= 3
 
-    ineligible.sort(key=lambda r: r["eta_minutes"])
-    for row in ineligible:
-        row["is_top_three"] = False
+    ineligible_nearby.sort(key=lambda r: r["eta_minutes"])
+    distant_demo.sort(key=lambda r: r["eta_minutes"])
+
+    # If incident is outside the synthetic Chennai corridor, discover nearby real-world locations
+    osm_result: Dict[str, Any] = {
+        "facilities": [],
+        "count": 0,
+        "search_radii_km": [10, 25, 50],
+        "radius_used_km": None,
+        "cache_hit": False,
+        "error": None,
+        "privacy_notice": "",
+        "capability_notice": "",
+    }
+    distance_warning: str | None = None
+    discovery_mode = "demo_corridor"
+
+    if not eligible_nearby and distant_demo:
+        discovery_mode = "regional_osm_hybrid" if discover_osm else "no_local_eligible"
+        nearest_demo_km = distant_demo[0]["distance_km"]
+        distance_warning = (
+            f"No eligible trauma-verified hospitals exist within {max_distance_km:.0f} km in the local demo registry. "
+            f"Nearest synthetic Chennai demo hospital is ~{nearest_demo_km:.0f} km away and is NOT recommended."
+        )
+        if discover_osm:
+            osm_result = discover_nearby_facilities(latitude, longitude, allow_network=True)
+            if not osm_result["facilities"]:
+                discovery_mode = "no_local_eligible"
 
     return {
         "severity": severity,
+        "discovery_mode": discovery_mode,
+        "max_distance_km": max_distance_km,
+        "distance_warning": distance_warning,
         "criteria": {
             "allowed_trauma_levels": sorted(req["allowed_trauma_levels"]),
             "require_icu": req["require_icu"],
             "require_trauma_team": req["require_trauma_team"],
             "require_neuro_or_ortho": req["require_neuro_or_ortho"],
         },
-        "eligible_count": len(eligible),
-        "ineligible_count": len(ineligible),
-        "recommendations": eligible + ineligible,
-        "top_pick": eligible[0] if eligible else None,
-        "data_notice": "Fictional hospitals and synthetic capacity data around Chennai for hackathon demonstration only.",
+        "eligible_count": len(eligible_nearby),
+        "ineligible_count": len(ineligible_nearby),
+        # Strictly exclude distant Chennai hospitals from `recommendations`!
+        "recommendations": eligible_nearby + ineligible_nearby,
+        "nearby_unverified_facilities": osm_result["facilities"],
+        "nearby_unverified_meta": {
+            "count": osm_result["count"],
+            "search_radii_km": osm_result["search_radii_km"],
+            "radius_used_km": osm_result["radius_used_km"],
+            "cache_hit": osm_result["cache_hit"],
+            "error": osm_result["error"],
+            "privacy_notice": osm_result["privacy_notice"],
+            "capability_notice": osm_result["capability_notice"],
+        },
+        "distant_demo_hospitals": distant_demo[:5],
+        "top_pick": eligible_nearby[0] if eligible_nearby else None,
+        "eta_is_approximate": True,
+        "data_notice": (
+            "Synthetic Chennai hospitals (DEMO DATA) are only recommended within "
+            f"{max_distance_km:.0f} km. Outside that area, nearby OpenStreetMap facilities are shown "
+            "separately with capabilities marked Unknown / Unverified."
+        ),
     }

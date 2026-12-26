@@ -16,8 +16,19 @@ export interface Incident {
   description: string;
   location_name: string;
   corridor: string;
-  latitude: number;
-  longitude: number;
+  latitude: number | null;
+  longitude: number | null;
+  location_accuracy_m?: number | null;
+  location_status?: 'locked' | 'pending' | 'unavailable' | string;
+  has_valid_location?: boolean;
+  rider_label?: string | null;
+  device_label?: string | null;
+  alert_type?: 'manual_sos' | 'auto_sensor_ml' | 'simulated_crash' | 'synthetic_replay' | 'heuristic_fallback' | string;
+  priority_label?: string | null;
+  ml_assessed?: boolean;
+  ml_predicted_class?: string | null;
+  ml_confidence?: number | null;
+  inference_source?: string | null;
   severity: 'Minor' | 'Moderate' | 'Severe' | 'Critical' | string;
   severity_score: number;
   status: string;
@@ -133,6 +144,38 @@ export interface HospitalRecommendation {
   recommendation_reason: string;
   availability_updated_at: string;
   freshness_minutes: number;
+  eta_is_approximate?: boolean;
+  is_synthetic_data?: boolean;
+  data_source?: string;
+  disqualify_reasons?: string[];
+}
+
+export interface NearbyUnverifiedFacility {
+  facility_id: string;
+  osm_ref: string;
+  name: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  facility_type: string;
+  emergency_tag: string;
+  phone?: string | null;
+  operator_type: string;
+  trauma_level: string;
+  ed_status: string;
+  available_beds: number | null;
+  icu_available: number | null;
+  ventilators_available: number | null;
+  trauma_team_ready: boolean | null;
+  specialists_summary: string;
+  is_verified_capability: boolean;
+  is_synthetic_data: boolean;
+  data_source: string;
+  straight_line_km?: number;
+  distance_km: number;
+  eta_minutes: number;
+  eta_is_approximate?: boolean;
+  routing_note?: string;
 }
 
 export interface NotificationItem {
