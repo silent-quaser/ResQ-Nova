@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, Tooltip, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import type { Ambulance, Hospital, Incident, NearbyUnverifiedFacility } from '@/types';
@@ -9,7 +9,9 @@ import {
   polylineLengthKm,
 } from '@/utils/dispatch';
 
-const DEFAULT_CENTER: [number, number] = [12.95, 80.14];
+// Neutral India overview used ONLY when no valid incident/facility/explicit coords exist yet.
+// Never silently substitute Chennai coordinates for an incident.
+const NEUTRAL_CENTER: [number, number] = [12.5, 78.6];
 
 function createSosPinIcon(count = 1) {
   const label = count > 1 ? `SOS ×${count}` : 'SOS';
@@ -29,11 +31,12 @@ function createSosPinIcon(count = 1) {
   });
 }
 
-function createPinIcon(color: string, label: string) {
+function createPinIcon(color: string, label: string, highlighted = false) {
+  const ring = highlighted ? 'box-shadow:0 0 0 4px rgba(255,115,0,0.28),0 3px 10px rgba(8,27,61,0.26);' : 'box-shadow:0 3px 10px rgba(8,27,61,0.22);';
   return L.divIcon({
     className: 'rn-custom-pin',
     html: `
-      <div style="width:28px;height:28px;border-radius:9999px;background:${color};border:2px solid #FFFFFF;color:#FFFFFF;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 10px rgba(8,27,61,0.22);">
+      <div style="width:28px;height:28px;border-radius:9999px;background:${color};border:2px solid #FFFFFF;color:#FFFFFF;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;${ring}">
         ${label}
       </div>`,
     iconSize: [28, 28],
@@ -42,19 +45,43 @@ function createPinIcon(color: string, label: string) {
   });
 }
 
-const MapController: React.FC<{ center: [number, number]; zoom: number; viewKey: string }> = ({
+interface FitControllerProps {
+  focusKey: string;
+  center: [number, number];
+  zoom: number;
+  fitPoints: [number, number][];
+  maxFitZoom: number;
+}
+
+/**
+ * Only moves/fits the map when `focusKey` genuinely changes (new incident selected,
+ * initial coordinates loaded, or nearby context switched). Preserves manual zoom/pan
+ * across periodic refreshes and animated vehicle steps.
+ */
+const MapController: React.FC<FitControllerProps> = ({
+  focusKey,
   center,
   zoom,
-  viewKey,
+  fitPoints,
+  maxFitZoom,
 }) => {
   const map = useMap();
   const prevKey = useRef<string>('');
+
   useEffect(() => {
-    if (viewKey && prevKey.current !== viewKey) {
-      prevKey.current = viewKey;
-      map.setView(center, zoom, { animate: false });
+    if (!focusKey || prevKey.current === focusKey) return;
+    prevKey.current = focusKey;
+
+    if (fitPoints.length >= 2) {
+      const bounds = L.latLngBounds(fitPoints.map(([lat, lng]) => L.latLng(lat, lng)));
+      if (bounds.isValid()) {
+        map.fitBounds(bounds, { padding: [46, 46], maxZoom: maxFitZoom, animate: false });
+        return;
+      }
     }
-  }, [center, zoom, viewKey, map]);
+    map.setView(center, zoom, { animate: false });
+  }, [focusKey, center, zoom, fitPoints, maxFitZoom, map]);
+
   return null;
 };
 
@@ -64,11 +91,17 @@ interface EmergencyMapProps {
   nearbyFacilities?: NearbyUnverifiedFacility[];
   ambulances: Ambulance[];
   selectedIncidentId?: string | null;
+  selectedAmbulanceId?: string | null;
   onSelectIncident?: (inc: Incident) => void;
+  onSelectAmbulance?: (amb: Ambulance) => void;
   height?: string;
   zoomOverride?: number;
   showDemoMarkers?: boolean;
   routeOverride?: [number, number][];
+  routeIsApproximate?: boolean;
+  explicitCenter?: [number, number] | null;
+  animatedAmbPosition?: { id: string; position: [number, number] } | null;
+  fitToNearby?: boolean;
 }
 
 export const EmergencyMap: React.FC<EmergencyMapProps> = ({
@@ -77,15 +110,18 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
   nearbyFacilities = [],
   ambulances,
   selectedIncidentId,
+  selectedAmbulanceId,
   onSelectIncident,
+  onSelectAmbulance,
   height = '470px',
   zoomOverride,
   showDemoMarkers = true,
   routeOverride,
+  routeIsApproximate = true,
+  explicitCenter = null,
+  animatedAmbPosition = null,
+  fitToNearby = true,
 }) => {
-  const [center, setCenter] = useState<[number, number]>(DEFAULT_CENTER);
-  const [zoom, setZoom] = useState<number>(zoomOverride ?? 12);
-
   const validIncidents = useMemo(
     () =>
       incidents.filter(
@@ -100,7 +136,7 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
   const clusters = useMemo(() => clusterIncidents(validIncidents), [validIncidents]);
 
   const selectedIncident = useMemo(
-    () => validIncidents.find((i) => i.id === selectedIncidentId) || null,
+    () => validIncidents.find((i) => i.id === selectedIncidentId) || validIncidents[0] || null,
     [validIncidents, selectedIncidentId]
   );
 
@@ -113,71 +149,155 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
           ? selectedIncident.route_coords
           : null;
     if (!candidate) return null;
-    const lenKm = polylineLengthKm(candidate);
-    if (lenKm > DEMO_AMBULANCE_RADIUS_KM) return null;
+    if (polylineLengthKm(candidate) > DEMO_AMBULANCE_RADIUS_KM) return null;
     return candidate;
   }, [routeOverride, selectedIncident]);
 
-  const viewTarget = useMemo(() => {
-    const sel = selectedIncident || validIncidents[0];
-    if (sel && sel.latitude !== null && sel.longitude !== null) {
-      return {
-        lat: sel.latitude,
-        lng: sel.longitude,
-        z: zoomOverride ?? 13,
-        key: `${sel.id}:${sel.latitude.toFixed(4)}:${sel.longitude.toFixed(4)}:${zoomOverride ?? 13}`,
-      };
-    }
-    if (nearbyFacilities.length > 0) {
-      const f = nearbyFacilities[0];
-      return {
-        lat: f.latitude,
-        lng: f.longitude,
-        z: zoomOverride ?? 12,
-        key: `fac:${f.latitude.toFixed(3)}:${f.longitude.toFixed(3)}:${zoomOverride ?? 12}`,
-      };
-    }
-    return { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1], z: zoomOverride ?? 12, key: '' };
-  }, [selectedIncident, validIncidents, nearbyFacilities, zoomOverride]);
+  // Compute target center, fit points, and stable focusKey so manual zoom survives periodic polling.
+  const viewSpec = useMemo(() => {
+    const pts: [number, number][] = [];
+    const baseZoom = zoomOverride ?? 13;
 
-  useEffect(() => {
-    if (viewTarget.key) {
-      setCenter([viewTarget.lat, viewTarget.lng]);
-      setZoom(viewTarget.z);
+    if (selectedIncident && selectedIncident.latitude !== null && selectedIncident.longitude !== null) {
+      const incPt: [number, number] = [selectedIncident.latitude, selectedIncident.longitude];
+      pts.push(incPt);
+
+      if (fitToNearby) {
+        for (const f of nearbyFacilities.slice(0, 6)) {
+          pts.push([f.latitude, f.longitude]);
+        }
+        if (showDemoMarkers) {
+          for (const a of ambulances.slice(0, 8)) {
+            pts.push([a.latitude, a.longitude]);
+          }
+        }
+        if (activeRoute && activeRoute.length > 1) {
+          pts.push(activeRoute[0], activeRoute[activeRoute.length - 1]);
+        }
+      }
+
+      const facSig = nearbyFacilities.length > 0 ? `f${nearbyFacilities.length}:${nearbyFacilities[0].facility_id}` : 'f0';
+      const ambSig = showDemoMarkers && ambulances.length > 0 ? `a${ambulances.length}` : 'a0';
+      const focusKey = `inc:${selectedIncident.id}:${selectedIncident.latitude.toFixed(4)},${selectedIncident.longitude.toFixed(4)}:${facSig}:${ambSig}:z${baseZoom}`;
+
+      return {
+        center: incPt,
+        zoom: baseZoom,
+        fitPoints: pts,
+        focusKey,
+        hasCoords: true,
+      };
     }
-  }, [viewTarget]);
+
+    if (nearbyFacilities.length > 0) {
+      for (const f of nearbyFacilities.slice(0, 6)) {
+        pts.push([f.latitude, f.longitude]);
+      }
+      const f0 = nearbyFacilities[0];
+      return {
+        center: [f0.latitude, f0.longitude] as [number, number],
+        zoom: zoomOverride ?? 12,
+        fitPoints: pts,
+        focusKey: `fac:${f0.facility_id}:${nearbyFacilities.length}:z${zoomOverride ?? 12}`,
+        hasCoords: true,
+      };
+    }
+
+    if (showDemoMarkers && hospitals.length > 0) {
+      for (const h of hospitals.slice(0, 8)) {
+        pts.push([h.latitude, h.longitude]);
+      }
+      const h0 = hospitals[0];
+      return {
+        center: explicitCenter || ([h0.latitude, h0.longitude] as [number, number]),
+        zoom: zoomOverride ?? 11,
+        fitPoints: pts,
+        focusKey: `dh:${hospitals.length}:z${zoomOverride ?? 11}`,
+        hasCoords: true,
+      };
+    }
+
+    if (explicitCenter) {
+      return {
+        center: explicitCenter,
+        zoom: zoomOverride ?? 12,
+        fitPoints: [] as [number, number][],
+        focusKey: `exp:${explicitCenter[0].toFixed(3)},${explicitCenter[1].toFixed(3)}:z${zoomOverride ?? 12}`,
+        hasCoords: true,
+      };
+    }
+
+    return {
+      center: NEUTRAL_CENTER,
+      zoom: 6,
+      fitPoints: [] as [number, number][],
+      focusKey: '',
+      hasCoords: false,
+    };
+  }, [
+    selectedIncident,
+    nearbyFacilities,
+    hospitals,
+    ambulances,
+    showDemoMarkers,
+    activeRoute,
+    explicitCenter,
+    zoomOverride,
+    fitToNearby,
+  ]);
 
   const sosIcon = useMemo(() => createSosPinIcon(1), []);
   const facilityIcon = useMemo(() => createPinIcon('#FF7300', 'H'), []);
   const demoHospIcon = useMemo(() => createPinIcon('#009D83', 'H'), []);
-  const ambIcon = useMemo(() => createPinIcon('#081B3D', 'A'), []);
+  const ambIcon = useMemo(() => createPinIcon('#081B3D', 'A', false), []);
+  const ambSelectedIcon = useMemo(() => createPinIcon('#FF7300', 'A', true), []);
 
   return (
     <div
       className="relative w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-[#EEF2F6]"
       style={{ height }}
     >
+      {!viewSpec.hasCoords && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[400] rounded-lg border border-[#E2E8F0] bg-white/95 px-3 py-1.5 text-xs font-semibold text-[#475569] shadow-sm">
+          Waiting for GPS coordinates…
+        </div>
+      )}
+
       <MapContainer
-        center={center}
-        zoom={zoom}
+        center={viewSpec.center}
+        zoom={viewSpec.zoom}
         className="h-full w-full"
         zoomAnimation={false}
         scrollWheelZoom={true}
         zoomControl={true}
       >
-        <MapController center={center} zoom={zoom} viewKey={viewTarget.key} />
+        <MapController
+          focusKey={viewSpec.focusKey}
+          center={viewSpec.center}
+          zoom={viewSpec.zoom}
+          fitPoints={viewSpec.fitPoints}
+          maxFitZoom={zoomOverride ?? 14}
+        />
         <TileLayer
           attribution='&copy; OpenStreetMap contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-        {/* Selected-incident approximate simulated route only (dashed so it is never mistaken for verified road geometry) */}
+        {/* Selected-incident simulated/road route only */}
         {activeRoute && (
           <Polyline
             positions={activeRoute}
-            pathOptions={{ color: '#FF7300', weight: 3.5, opacity: 0.9, dashArray: '8, 6' }}
+            pathOptions={
+              routeIsApproximate
+                ? { color: '#FF7300', weight: 3.5, opacity: 0.9, dashArray: '8, 6' }
+                : { color: '#FF7300', weight: 4, opacity: 0.95 }
+            }
           >
-            <Tooltip sticky>Approximate simulated path (Demo — not turn-by-turn road route)</Tooltip>
+            <Tooltip sticky>
+              {routeIsApproximate
+                ? 'Approximate simulated path (Demo — not turn-by-turn road route)'
+                : 'Simulated road route (Demo)'}
+            </Tooltip>
           </Polyline>
         )}
 
@@ -212,24 +332,37 @@ export const EmergencyMap: React.FC<EmergencyMapProps> = ({
 
         {/* Demo Ambulances */}
         {showDemoMarkers &&
-          ambulances.map((a) => (
-            <Marker key={`amb-${a.id}`} position={[a.latitude, a.longitude]} icon={ambIcon}>
-              <Popup>
-                <div className="text-xs space-y-0.5 min-w-[160px]">
-                  <div className="font-bold text-[#0B1835]">{a.vehicle_code} ({a.ambulance_type})</div>
-                  <div className="text-[#475569]">{a.driver_name} • {a.status}</div>
-                  {a.eta_minutes ? <div className="text-[#FF7300] font-semibold">ETA ~{formatETA(a.eta_minutes)}</div> : null}
-                  <div className="text-[10px] text-[#64748B]">Simulated demo unit</div>
-                </div>
-              </Popup>
-            </Marker>
-          ))}
+          ambulances.map((a) => {
+            const isSel = selectedAmbulanceId === a.id;
+            const pos: [number, number] =
+              animatedAmbPosition && animatedAmbPosition.id === a.id
+                ? animatedAmbPosition.position
+                : [a.latitude, a.longitude];
+            return (
+              <Marker
+                key={`amb-${a.id}`}
+                position={pos}
+                icon={isSel ? ambSelectedIcon : ambIcon}
+                eventHandlers={{ click: () => onSelectAmbulance?.(a) }}
+              >
+                <Popup>
+                  <div className="text-xs space-y-0.5 min-w-[175px]">
+                    <div className="font-bold text-[#0B1835]">{a.vehicle_code} ({a.ambulance_type})</div>
+                    <div className="text-[#475569]">{a.driver_name} • {a.status}</div>
+                    {a.station_name && <div className="text-[11px] text-[#475569]">{a.station_name}</div>}
+                    {a.eta_minutes ? <div className="text-[#FF7300] font-semibold">ETA ~{formatETA(a.eta_minutes)} approx.</div> : null}
+                    <div className="text-[10px] text-[#64748B]">DEMO MODE — Simulated ambulance</div>
+                  </div>
+                </Popup>
+              </Marker>
+            );
+          })}
 
         {/* Clustered Live Incident Markers + Accuracy Circle */}
         {clusters.map((cluster) => {
           const isCluster = cluster.incidents.length > 1;
-          const isSelectedCluster = cluster.incidents.some((i) => i.id === selectedIncidentId);
-          const primary = cluster.incidents.find((i) => i.id === selectedIncidentId) || cluster.incidents[0];
+          const isSelectedCluster = cluster.incidents.some((i) => i.id === selectedIncident?.id);
+          const primary = cluster.incidents.find((i) => i.id === selectedIncident?.id) || cluster.incidents[0];
           const icon = isCluster ? createSosPinIcon(cluster.incidents.length) : sosIcon;
 
           return (

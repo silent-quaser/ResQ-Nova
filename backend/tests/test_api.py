@@ -229,3 +229,50 @@ def test_cancel_false_alarm(client: TestClient):
     c = client.post(f"/api/incidents/{inc['id']}/cancel", json={"reason": "Phone drop false alarm"})
     assert c.status_code == 200
     assert c.json()["status"] == "cancelled_safe"
+
+
+def test_local_demo_fleet_init_and_reuse(client: TestClient):
+    # Salem coordinates (~330 km from Chennai seed fleet)
+    salem_lat, salem_lng = 11.50737, 78.096802
+
+    # First call creates 4 persistent local demo ambulances
+    r1 = client.post(
+        "/api/ambulances/init-local-demo-fleet",
+        json={"latitude": salem_lat, "longitude": salem_lng, "region_label": "Salem Demo", "count": 4},
+    )
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["created"] is True
+    assert d1["reused"] is False
+    assert d1["count"] == 4
+    assert all(a["vehicle_code"].startswith("LDM-") for a in d1["ambulances"])
+    assert all(a["distance_km"] < 15.0 for a in d1["ambulances"])
+
+    # Second call reuses existing local vehicles (does not create extras)
+    r2 = client.post(
+        "/api/ambulances/init-local-demo-fleet",
+        json={"latitude": salem_lat, "longitude": salem_lng, "region_label": "Salem Demo", "count": 4},
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["created"] is False
+    assert d2["reused"] is True
+    assert d2["count"] == 4
+
+    # Assign the nearest local vehicle to a Salem incident and verify duplicate assignment returns 409
+    inc1 = client.post(
+        "/api/incidents",
+        json={"location_name": "Salem Test 1", "latitude": salem_lat, "longitude": salem_lng, "severity": "Severe"},
+    ).json()["incident"]
+    inc2 = client.post(
+        "/api/incidents",
+        json={"location_name": "Salem Test 2", "latitude": salem_lat, "longitude": salem_lng, "severity": "Severe"},
+    ).json()["incident"]
+
+    amb_id = d1["ambulances"][0]["id"]
+    assign1 = client.post("/api/ambulances/assign", json={"incident_id": inc1["id"], "ambulance_id": amb_id})
+    assert assign1.status_code == 200
+    assert assign1.json()["distance_warning"] is None
+
+    assign_dup = client.post("/api/ambulances/assign", json={"incident_id": inc2["id"], "ambulance_id": amb_id})
+    assert assign_dup.status_code == 409

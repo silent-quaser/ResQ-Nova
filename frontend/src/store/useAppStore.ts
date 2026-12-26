@@ -21,6 +21,7 @@ interface AppState {
   unreadCount: number;
   toasts: ToastItem[];
   globalSearch: string;
+  selectedIncidentId: string | null;
 
   setTheme: (theme: 'dark' | 'light') => void;
   toggleTheme: () => void;
@@ -28,6 +29,7 @@ interface AppState {
   setWsConnected: (connected: boolean) => void;
   setNetworkSim: (internet: boolean, sms: boolean) => void;
   setGlobalSearch: (q: string) => void;
+  setSelectedIncidentId: (id: string | null) => void;
 
   setAuth: (token: string, user: User) => void;
   logout: () => void;
@@ -62,6 +64,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   unreadCount: 0,
   toasts: [],
   globalSearch: '',
+  selectedIncidentId: (() => {
+    try {
+      return sessionStorage.getItem('rn_selected_incident_id');
+    } catch {
+      return null;
+    }
+  })(),
 
   setTheme: (theme) => {
     localStorage.setItem('rn_theme', theme);
@@ -77,6 +86,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   setWsConnected: (wsConnected) => set({ wsConnected }),
   setNetworkSim: (internetSimulated, smsSimulated) => set({ internetSimulated, smsSimulated }),
   setGlobalSearch: (globalSearch) => set({ globalSearch }),
+  setSelectedIncidentId: (selectedIncidentId) => {
+    try {
+      if (selectedIncidentId) sessionStorage.setItem('rn_selected_incident_id', selectedIncidentId);
+      else sessionStorage.removeItem('rn_selected_incident_id');
+    } catch {
+      // ignore storage errors
+    }
+    set({ selectedIncidentId });
+  },
 
   setAuth: (token, user) => {
     localStorage.setItem('rn_access_token', token);

@@ -43,7 +43,15 @@ export const DashboardOverview: React.FC = () => {
   const [mode, setMode] = useState<'live' | 'demo'>('live');
   const [moreOpen, setMoreOpen] = useState(false);
   const navigate = useNavigate();
-  const { addToast } = useAppStore();
+  const { addToast, selectedIncidentId: storedIncidentId, setSelectedIncidentId: setStoredIncidentId } = useAppStore();
+
+  const selectIncident = useCallback(
+    (id: string | null) => {
+      setSelectedId(id);
+      setStoredIncidentId(id);
+    },
+    [setStoredIncidentId]
+  );
 
   const loadAll = useCallback(async () => {
     try {
@@ -79,10 +87,15 @@ export const DashboardOverview: React.FC = () => {
 
   useEffect(() => {
     if (!selectedId || !visibleIncidents.some((i) => i.id === selectedId)) {
-      const firstValid = visibleIncidents.find((i) => i.has_valid_location !== false && i.latitude !== null);
-      setSelectedId(firstValid?.id || visibleIncidents[0]?.id || null);
+      const fromStore = storedIncidentId ? visibleIncidents.find((i) => i.id === storedIncidentId) : undefined;
+      const firstValid = fromStore || visibleIncidents.find((i) => i.has_valid_location !== false && i.latitude !== null);
+      const nextId = firstValid?.id || visibleIncidents[0]?.id || null;
+      if (nextId) {
+        setSelectedId(nextId);
+        setStoredIncidentId(nextId);
+      }
     }
-  }, [visibleIncidents, selectedId]);
+  }, [visibleIncidents, selectedId, storedIncidentId, setStoredIncidentId]);
 
   useEffect(() => {
     const sel = visibleIncidents.find((i) => i.id === selectedId);
@@ -156,7 +169,7 @@ export const DashboardOverview: React.FC = () => {
             nearbyFacilities={nearbyFacilities}
             ambulances={ambulances}
             selectedIncidentId={selectedId}
-            onSelectIncident={(inc) => setSelectedId(inc.id)}
+            onSelectIncident={(inc) => selectIncident(inc.id)}
             height="520px"
             showDemoMarkers={mode === 'demo'}
           />
@@ -191,7 +204,7 @@ export const DashboardOverview: React.FC = () => {
               return (
                 <div
                   key={inc.id}
-                  onClick={() => setSelectedId(inc.id)}
+                  onClick={() => selectIncident(inc.id)}
                   className={`rounded-2xl border p-4 cursor-pointer transition-colors bg-white ${
                     isSelected ? 'border-[#081B3D]' : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
                   }`}
@@ -228,6 +241,7 @@ export const DashboardOverview: React.FC = () => {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
+                        selectIncident(inc.id);
                         navigate(`/app/incidents?id=${inc.id}`);
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF7300] hover:bg-[#e56700] px-4 py-2 text-xs font-bold text-white transition-colors"

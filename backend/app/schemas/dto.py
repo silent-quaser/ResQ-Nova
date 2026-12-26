@@ -100,6 +100,13 @@ class AmbulanceAssignRequest(BaseModel):
     ambulance_id: Optional[str] = None  # If None, auto-select nearest available
 
 
+class LocalDemoFleetInitRequest(BaseModel):
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    region_label: Optional[str] = Field(default=None, max_length=120)
+    count: int = Field(default=4, ge=3, le=5)
+
+
 class AmbulanceLocationRequest(BaseModel):
     latitude: float = Field(..., ge=-90, le=90)
     longitude: float = Field(..., ge=-180, le=180)

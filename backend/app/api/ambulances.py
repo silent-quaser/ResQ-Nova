@@ -1,12 +1,15 @@
 """Ambulance management, nearest-available selection, atomic dispatch, and live tracking APIs."""
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+import httpx
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.deps import get_current_user_optional
 from app.database.session import get_db
 from app.models.entities import Ambulance, AmbulanceAssignment, Hospital, Incident, User
@@ -15,13 +18,16 @@ from app.schemas.dto import (
     AmbulanceCreateRequest,
     AmbulanceLocationRequest,
     AmbulanceStatusRequest,
+    LocalDemoFleetInitRequest,
 )
 from app.services.audit_service import add_incident_history, push_notification, record_audit
-from app.utils.geo import estimate_eta_minutes, estimate_road_distance_km, get_route_with_fallback
+from app.utils.geo import estimate_eta_minutes, estimate_road_distance_km, get_route_with_fallback, haversine_km
 from app.utils.time_utils import to_utc_iso
 from app.websocket.manager import ws_manager
 
 router = APIRouter(prefix="/ambulances", tags=["Ambulances"])
+
+LOCAL_DEMO_RADIUS_KM = 60.0
 
 WORKFLOW_ORDER = [
     "Available",
@@ -174,6 +180,170 @@ def register_ambulance(
     return _serialize_ambulance(amb)
 
 
+def _region_tag(lat: float, lng: float) -> str:
+    """Deterministic compact tag for a coarsened ~11 km region cell."""
+    lat_i = abs(int(round(lat * 10)))
+    lng_i = abs(int(round(lng * 10)))
+    return f"{lat_i:03d}{lng_i:03d}"
+
+
+def _snap_to_nearest_road_optional(lat: float, lng: float) -> tuple[float, float, bool]:
+    """Snap a coordinate to the nearest mapped road when external OSRM is enabled."""
+    if settings.ENABLE_EXTERNAL_OSRM:
+        try:
+            url = f"{settings.OSRM_BASE_URL}/nearest/v1/driving/{lng},{lat}?number=1"
+            with httpx.Client(timeout=2.5) as client:
+                resp = client.get(url)
+                if resp.status_code == 200:
+                    wps = resp.json().get("waypoints") or []
+                    if wps and "location" in wps[0]:
+                        loc = wps[0]["location"]
+                        return round(float(loc[1]), 6), round(float(loc[0]), 6), True
+        except Exception:
+            pass
+    return round(lat, 6), round(lng, 6), False
+
+
+def _deterministic_local_offsets(count: int) -> list[tuple[float, float, str, str]]:
+    """Deterministic (distance_km, bearing_deg, type, sector_label) placements around an incident."""
+    presets = [
+        (2.4, 35.0, "ALS", "North-East Standby"),
+        (3.8, 145.0, "BLS", "South-East Junction"),
+        (5.1, 250.0, "Trauma Van", "West Corridor Hub"),
+        (6.4, 315.0, "ALS", "North-West Outpost"),
+        (7.2, 95.0, "BLS", "East Approach"),
+    ]
+    return presets[:count]
+
+
+@router.post("/init-local-demo-fleet")
+def init_local_demo_fleet(
+    payload: LocalDemoFleetInitRequest,
+    db: Session = Depends(get_db),
+    user: Optional[User] = Depends(get_current_user_optional),
+):
+    """Idempotently create 3–5 simulated demo ambulances around a region outside Chennai.
+
+    Reuses existing local demo vehicles within 60 km — even if all of them are busy —
+    so refreshing or creating subsequent incidents never spawns duplicate fleets.
+    """
+    all_demo = db.query(Ambulance).filter(Ambulance.is_demo.is_(True)).all()
+    existing_local = [
+        a for a in all_demo
+        if haversine_km(payload.latitude, payload.longitude, a.latitude, a.longitude) <= LOCAL_DEMO_RADIUS_KM
+    ]
+    if existing_local:
+        existing_local.sort(
+            key=lambda a: estimate_road_distance_km(payload.latitude, payload.longitude, a.latitude, a.longitude)
+        )
+        serialized = []
+        for a in existing_local:
+            row = _serialize_ambulance(a, db)
+            dist = estimate_road_distance_km(payload.latitude, payload.longitude, a.latitude, a.longitude)
+            row["distance_km"] = dist
+            row["eta_minutes"] = estimate_eta_minutes(dist)
+            serialized.append(row)
+        return {
+            "created": False,
+            "reused": True,
+            "is_demo_fleet": True,
+            "count": len(serialized),
+            "available_count": sum(1 for a in existing_local if a.status == "Available" and not a.active_incident_id),
+            "ambulances": serialized,
+            "message": f"Reusing {len(serialized)} existing local demo ambulance(s) within {LOCAL_DEMO_RADIUS_KM:.0f} km.",
+        }
+
+    tag = _region_tag(payload.latitude, payload.longitude)
+    label = (payload.region_label or f"Region {payload.latitude:.2f}, {payload.longitude:.2f}").strip()
+    offsets = _deterministic_local_offsets(payload.count)
+    created: list[Ambulance] = []
+    snapped_any = False
+
+    cos_lat = max(0.2, math.cos(math.radians(payload.latitude)))
+    for idx, (dist_km, bearing_deg, amb_type, sector) in enumerate(offsets, start=1):
+        rad = math.radians(bearing_deg)
+        raw_lat = payload.latitude + (dist_km / 111.32) * math.cos(rad)
+        raw_lng = payload.longitude + (dist_km / (111.32 * cos_lat)) * math.sin(rad)
+        lat, lng, snapped = _snap_to_nearest_road_optional(raw_lat, raw_lng)
+        snapped_any = snapped_any or snapped
+
+        code = f"LDM-{tag}-0{idx}"
+        if db.query(Ambulance).filter(Ambulance.vehicle_code == code).first():
+            continue
+
+        equip = (
+            ["Defibrillator", "Ventilator", "Oxygen", "Trauma Kit", "Spine Board"]
+            if amb_type in ("ALS", "Trauma Van")
+            else ["Oxygen", "First Aid Kit", "Spine Board", "BP Monitor"]
+        )
+        amb = Ambulance(
+            vehicle_code=code,
+            registration_number=f"DEMO-{tag}-0{idx}",
+            ambulance_type=amb_type,
+            driver_name=f"Demo Crew {idx} (Simulated)",
+            driver_phone="0000-000-000 (DEMO)",
+            station_name=f"{label} · {sector} (DEMO)",
+            latitude=lat,
+            longitude=lng,
+            status="Available",
+            equipment_list=equip,
+            is_demo=True,
+        )
+        db.add(amb)
+        created.append(amb)
+
+    if not created:
+        raise HTTPException(
+            status_code=409,
+            detail="A local demo fleet with matching regional codes already exists.",
+        )
+
+    record_audit(
+        db,
+        "ambulance.local_demo_fleet_initialized",
+        "ambulance_fleet",
+        f"LDM-{tag}",
+        {
+            "region_label": label,
+            "count": len(created),
+            "center_lat": round(payload.latitude, 4),
+            "center_lng": round(payload.longitude, 4),
+            "road_snapped": snapped_any,
+        },
+        actor=user,
+    )
+    db.commit()
+    for a in created:
+        db.refresh(a)
+
+    created.sort(
+        key=lambda a: estimate_road_distance_km(payload.latitude, payload.longitude, a.latitude, a.longitude)
+    )
+    serialized = []
+    for a in created:
+        row = _serialize_ambulance(a, db)
+        dist = estimate_road_distance_km(payload.latitude, payload.longitude, a.latitude, a.longitude)
+        row["distance_km"] = dist
+        row["eta_minutes"] = estimate_eta_minutes(dist)
+        serialized.append(row)
+
+    out = {
+        "created": True,
+        "reused": False,
+        "is_demo_fleet": True,
+        "road_snapped": snapped_any,
+        "count": len(serialized),
+        "available_count": len(serialized),
+        "ambulances": serialized,
+        "message": (
+            f"Initialised {len(serialized)} simulated local demo ambulances"
+            + (" near mapped roads." if snapped_any else " using deterministic approximate offsets (Demo).")
+        ),
+    }
+    ws_manager.broadcast_sync("local_demo_fleet_initialized", out)
+    return out
+
+
 @router.post("/assign")
 def assign_ambulance(
     payload: AmbulanceAssignRequest,
@@ -293,8 +463,8 @@ def assign_ambulance(
         "route_source": route_source,
         "is_demo_fleet": True,
         "distance_warning": (
-            f"Simulated Chennai demo vehicle is {dist_km:.1f} km from this incident (DEMO DATA ONLY)."
-            if dist_km > 60.0 else None
+            f"Assigned demo vehicle is {dist_km:.1f} km from this incident (DEMO DATA ONLY)."
+            if dist_km > LOCAL_DEMO_RADIUS_KM else None
         ),
     }
     ws_manager.broadcast_sync("ambulance_assigned", data)

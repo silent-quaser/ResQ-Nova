@@ -24,11 +24,10 @@ import {
 } from '@/services/api';
 import { useAppStore } from '@/store/useAppStore';
 import {
-  CHENNAI_DEMO_CENTER,
   DEMO_AMBULANCE_RADIUS_KM,
   haversineKm,
 } from '@/utils/dispatch';
-import type { HospitalRecommendation, Incident, NearbyUnverifiedFacility } from '@/types';
+import type { Ambulance as AmbType, HospitalRecommendation, Incident, NearbyUnverifiedFacility } from '@/types';
 
 function transmissionShortLabel(method: string): string {
   const m = (method || '').toLowerCase();
@@ -40,8 +39,9 @@ function transmissionShortLabel(method: string): string {
 export const IncidentsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { globalSearch, addToast } = useAppStore();
+  const { globalSearch, addToast, selectedIncidentId: storedIncidentId, setSelectedIncidentId } = useAppStore();
   const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [ambulances, setAmbulances] = useState<AmbType[]>([]);
   const [activeOnly, setActiveOnly] = useState(false);
   const [localSearch, setLocalSearch] = useState(globalSearch);
   const [detail, setDetail] = useState<Incident | null>(null);
@@ -56,8 +56,12 @@ export const IncidentsPage: React.FC = () => {
       const params = new URLSearchParams();
       if (activeOnly) params.set('active_only', 'true');
       if (localSearch.trim()) params.set('search', localSearch.trim());
-      const { data } = await api.get(`/incidents?${params.toString()}`);
-      setIncidents(data.items || []);
+      const [iRes, aRes] = await Promise.all([
+        api.get(`/incidents?${params.toString()}`),
+        api.get('/ambulances'),
+      ]);
+      setIncidents(iRes.data.items || []);
+      setAmbulances(aRes.data.items || []);
     } catch (err: any) {
       addToast('Failed to load incidents', err.message, 'error');
     }
@@ -95,21 +99,32 @@ export const IncidentsPage: React.FC = () => {
 
   useEffect(() => {
     const id = searchParams.get('id');
-    if (id) openDetail(id);
-    else setDetail(null);
-  }, [searchParams, openDetail]);
+    if (id) {
+      setSelectedIncidentId(id);
+      openDetail(id);
+    } else if (storedIncidentId && searchParams.get('list') !== '1') {
+      setSearchParams({ id: storedIncidentId }, { replace: true });
+    } else {
+      setDetail(null);
+    }
+  }, [searchParams, storedIncidentId, setSelectedIncidentId, setSearchParams, openDetail]);
+
+  const hasLocalDemoFleet = (inc: Incident | null) => {
+    if (!inc || inc.latitude == null || inc.longitude == null) return false;
+    return ambulances.some(
+      (a) =>
+        a.status === 'Available' &&
+        !a.active_incident_id &&
+        haversineKm(inc.latitude as number, inc.longitude as number, a.latitude, a.longitude) <= DEMO_AMBULANCE_RADIUS_KM
+    );
+  };
 
   const handleAssignNearest = async () => {
     if (!detail) return;
-    if (
-      detail.latitude != null &&
-      detail.longitude != null &&
-      haversineKm(detail.latitude, detail.longitude, CHENNAI_DEMO_CENTER[0], CHENNAI_DEMO_CENTER[1]) >
-        DEMO_AMBULANCE_RADIUS_KM
-    ) {
+    if (!hasLocalDemoFleet(detail)) {
       addToast(
         'No local demo ambulance',
-        `Synthetic Chennai demo units are over ${DEMO_AMBULANCE_RADIUS_KM} km from this incident.`,
+        `Initialise a local demo fleet from the Ambulance page to simulate dispatch near this incident.`,
         'warning'
       );
       return;
@@ -177,11 +192,7 @@ export const IncidentsPage: React.FC = () => {
       (detail.transmission_method || '').toLowerCase().includes('nearby') ||
       (detail.transmission_method || '').toLowerCase().includes('p2p');
     const serverConfirmed = (detail.alerts || []).some((a: any) => a.delivery_status === 'acknowledged');
-    const isOutsideChennaiDemo =
-      detail.latitude != null &&
-      detail.longitude != null &&
-      haversineKm(detail.latitude, detail.longitude, CHENNAI_DEMO_CENTER[0], CHENNAI_DEMO_CENTER[1]) >
-        DEMO_AMBULANCE_RADIUS_KM;
+    const localAvailableExists = hasLocalDemoFleet(detail);
     const assignedAmbIsLocal =
       !!detail.assigned_ambulance &&
       detail.latitude != null &&
@@ -199,7 +210,10 @@ export const IncidentsPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
-              onClick={() => setSearchParams({})}
+              onClick={() => {
+                setDetail(null);
+                setSearchParams({ list: '1' });
+              }}
               className="rounded-lg p-1.5 text-[#0B1835] hover:bg-[#F5F7FA]"
               aria-label="Back to incidents"
             >
@@ -314,7 +328,9 @@ export const IncidentsPage: React.FC = () => {
                         <UserCheck className="h-7 w-7 text-[#009D83]" />
                       </div>
                       <div className="mt-2 text-xs font-bold text-[#0B1835]">Volunteer</div>
-                      <div className="text-[11px] text-[#475569]">(relay{detail.relay_hops > 0 ? ` • ${detail.relay_hops}h` : ''})</div>
+                      <div className="text-[11px] text-[#475569]">
+                        (relay{detail.relay_hops > 0 ? ` • ${detail.relay_hops} hop${detail.relay_hops === 1 ? '' : 's'}` : ''})
+                      </div>
                     </div>
                   </>
                 )}
@@ -335,10 +351,16 @@ export const IncidentsPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Primary CTA */}
+            {/* Primary CTAs */}
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
-                onClick={() => navigate(`/app/hospitals${detail.latitude != null ? `?lat=${detail.latitude}&lng=${detail.longitude}` : ''}`)}
+                onClick={() => navigate(`/app/ambulances?id=${encodeURIComponent(detail.id)}`)}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#081B3D] px-4 py-3 text-sm font-bold text-[#081B3D] hover:bg-[#F5F7FA] transition-colors"
+              >
+                <Ambulance className="h-4 w-4" /> Ambulance
+              </button>
+              <button
+                onClick={() => navigate(`/app/hospitals?id=${encodeURIComponent(detail.id)}`)}
                 className="inline-flex items-center gap-2 rounded-xl bg-[#FF7300] hover:bg-[#e56700] px-5 py-3 text-sm font-bold text-white transition-colors"
               >
                 View facilities <ArrowRight className="h-4 w-4" />
@@ -363,15 +385,21 @@ export const IncidentsPage: React.FC = () => {
               {detail.is_active && (
                 <div className="flex flex-wrap gap-2">
                   {!detail.assigned_ambulance && detail.has_valid_location !== false && (
-                    <button
-                      disabled={isOutsideChennaiDemo}
-                      onClick={handleAssignNearest}
-                      title={isOutsideChennaiDemo ? `No local demo ambulance within ${DEMO_AMBULANCE_RADIUS_KM} km` : 'Assign nearest available demo ambulance'}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#081B3D] px-3.5 py-2 font-bold text-white disabled:opacity-45 disabled:cursor-not-allowed"
-                    >
-                      <Ambulance className="h-3.5 w-3.5" />
-                      {isOutsideChennaiDemo ? 'No local demo ambulance' : 'Assign Demo Ambulance'}
-                    </button>
+                    localAvailableExists ? (
+                      <button
+                        onClick={handleAssignNearest}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#081B3D] px-3.5 py-2 font-bold text-white"
+                      >
+                        <Ambulance className="h-3.5 w-3.5" /> Assign Demo Ambulance
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => navigate(`/app/ambulances?id=${encodeURIComponent(detail.id)}`)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#FF7300] text-[#FF7300] px-3.5 py-2 font-bold hover:bg-[#FFF0E5]"
+                      >
+                        <Ambulance className="h-3.5 w-3.5" /> Initialise Local Demo Fleet
+                      </button>
+                    )
                   )}
                   <button onClick={handleResolve} className="inline-flex items-center gap-1.5 rounded-lg bg-[#009D83] px-3.5 py-2 font-bold text-white">
                     <CheckCircle2 className="h-3.5 w-3.5" /> Resolve
@@ -542,7 +570,10 @@ export const IncidentsPage: React.FC = () => {
             {incidents.map((inc) => (
               <tr
                 key={inc.id}
-                onClick={() => setSearchParams({ id: inc.id })}
+                onClick={() => {
+                  setSelectedIncidentId(inc.id);
+                  setSearchParams({ id: inc.id });
+                }}
                 className="cursor-pointer hover:bg-[#F5F7FA] transition-colors"
               >
                 <td className="px-4 py-3.5 font-mono font-bold text-[#0B1835]">{inc.incident_code}</td>

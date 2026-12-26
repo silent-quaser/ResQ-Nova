@@ -45,11 +45,19 @@ const MORE_NAV = [
 ];
 
 export const CommandLayout: React.FC = () => {
-  const { user, wsConnected, fetchNotifications, logout } = useAppStore();
+  const { user, wsConnected, fetchNotifications, logout, selectedIncidentId } = useAppStore();
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+
+  const navTarget = (base: string) => {
+    if (!selectedIncidentId) return base;
+    if (base === '/app/incidents' || base === '/app/hospitals' || base === '/app/ambulances') {
+      return `${base}?id=${encodeURIComponent(selectedIncidentId)}`;
+    }
+    return base;
+  };
 
   useEffect(() => {
     fetchNotifications();
@@ -131,7 +139,7 @@ export const CommandLayout: React.FC = () => {
             {PRIMARY_NAV.map(({ to, label, icon: Icon, end }) => (
               <NavLink
                 key={to}
-                to={to}
+                to={navTarget(to)}
                 end={end}
                 className={({ isActive }) =>
                   `relative flex flex-col items-center justify-center rounded-xl py-3 px-1 text-[11px] font-semibold transition-colors ${
@@ -201,7 +209,7 @@ export const CommandLayout: React.FC = () => {
                 {[...PRIMARY_NAV, ...MORE_NAV].map(({ to, label, icon: Icon }) => (
                   <NavLink
                     key={to}
-                    to={to}
+                    to={navTarget(to)}
                     onClick={() => setMobileMenuOpen(false)}
                     className={({ isActive }) =>
                       `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
