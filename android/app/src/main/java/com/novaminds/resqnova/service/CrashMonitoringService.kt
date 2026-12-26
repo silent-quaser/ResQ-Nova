@@ -52,6 +52,8 @@ class CrashMonitoringService : Service(), SensorEventListener {
     private var lastInferenceMs: Long = 0L
     private var lastUiUpdateMs: Long = 0L
     private val waveformBuffer = ArrayDeque<Float>(MAX_WAVEFORM_POINTS)
+    private val accelDeltaBuffer = ArrayDeque<Float>(MAX_WAVEFORM_POINTS)
+    private val gyroMagBuffer = ArrayDeque<Float>(MAX_WAVEFORM_POINTS)
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -187,11 +189,25 @@ class CrashMonitoringService : Service(), SensorEventListener {
                     RawSensorSnapshot.computeVectorAngleDeg(bx, by, bz, ax, ay, az)
                 } ?: 0.0
 
-                // Push waveform sample (~20 Hz UI throttle)
+                // Push real sensor waveform samples (~12.5 Hz UI throttle, bounded 64 pts)
                 if (now - lastUiUpdateMs >= 80L) {
                     lastUiUpdateMs = now
+                    val accelDelta = (mag - RawSensorSnapshot.GRAVITY_EARTH).toFloat()
+                    val gyroMag = lastGyroDeg?.let { (gx, gy, gz) ->
+                        kotlin.math.sqrt(gx * gx + gy * gy + gz * gz).toFloat()
+                    } ?: 0f
+
                     waveformBuffer.addLast(gForce.toFloat())
                     while (waveformBuffer.size > MAX_WAVEFORM_POINTS) waveformBuffer.removeFirst()
+
+                    accelDeltaBuffer.addLast(accelDelta)
+                    while (accelDeltaBuffer.size > MAX_WAVEFORM_POINTS) accelDeltaBuffer.removeFirst()
+
+                    gyroMagBuffer.addLast(gyroMag)
+                    while (gyroMagBuffer.size > MAX_WAVEFORM_POINTS) gyroMagBuffer.removeFirst()
+
+                    val aRange = (accelDeltaBuffer.maxOfOrNull { abs(it) } ?: 0f).coerceAtLeast(0.5f)
+                    val gRange = (gyroMagBuffer.maxOfOrNull { abs(it) } ?: 0f).coerceAtLeast(5f)
 
                     TelemetryBus.update { st ->
                         st.copy(
@@ -208,6 +224,10 @@ class CrashMonitoringService : Service(), SensorEventListener {
                             orientationChangeDeg = orientDeg.toFloat(),
                             postImpactInactivitySec = inactivitySec.toFloat(),
                             waveformG = waveformBuffer.toList(),
+                            waveformAccelDeltaMs2 = accelDeltaBuffer.toList(),
+                            waveformGyroDegPerSec = gyroMagBuffer.toList(),
+                            accelRangeMs2 = aRange,
+                            gyroRangeDegPerSec = gRange,
                             peakImpactG = max(st.peakImpactG, gForce)
                         )
                     }

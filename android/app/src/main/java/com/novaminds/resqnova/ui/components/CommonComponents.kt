@@ -3,6 +3,7 @@ package com.novaminds.resqnova.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,69 +11,203 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.novaminds.resqnova.ui.theme.BorderGray
+import com.novaminds.resqnova.ui.theme.BgWhite
+import com.novaminds.resqnova.ui.theme.BorderLight
+import com.novaminds.resqnova.ui.theme.DividerGray
+import com.novaminds.resqnova.ui.theme.EmergencyOrange
 import com.novaminds.resqnova.ui.theme.EmergencyRed
 import com.novaminds.resqnova.ui.theme.EmergencyRedBg
 import com.novaminds.resqnova.ui.theme.NavyPrimary
-import com.novaminds.resqnova.ui.theme.OrangeBg
-import com.novaminds.resqnova.ui.theme.OrangeHighlight
-import com.novaminds.resqnova.ui.theme.SafeGreen
-import com.novaminds.resqnova.ui.theme.SafeGreenBg
-import com.novaminds.resqnova.ui.theme.SurfaceWhite
+import com.novaminds.resqnova.ui.theme.OrangeSoftBg
+import com.novaminds.resqnova.ui.theme.SuccessTeal
+import com.novaminds.resqnova.ui.theme.TealSoftBg
 import com.novaminds.resqnova.ui.theme.TextMuted
 import com.novaminds.resqnova.ui.theme.TextPrimary
 import com.novaminds.resqnova.ui.theme.TextSecondary
+import kotlin.math.abs
 
+/**
+ * Branded navy app header respecting Android status bar insets (fixes overlap!).
+ */
 @Composable
 fun DemoModeBanner() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(NavyPrimary)
-            .padding(horizontal = 16.dp, vertical = 7.dp)
+            .statusBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 12.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "RESQ-NOVA  ·  TEAM NOVA MINDS",
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FoxBrandLogo(size = 30.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "ResQ-Nova",
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.3).sp
+                )
+            }
             Surface(
-                color = OrangeHighlight,
-                shape = RoundedCornerShape(4.dp)
+                color = EmergencyOrange,
+                shape = RoundedCornerShape(6.dp)
             ) {
                 Text(
-                    text = "DEMO MODE",
+                    text = "DEMO",
                     color = Color.White,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
         }
+    }
+}
+
+/**
+ * Clean 5-tab bottom navigation bar matching reference screenshots with crisp vector icons
+ * and soft orange active pill background.
+ */
+@Composable
+fun ResQNovaBottomBar(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit
+) {
+    val labels = listOf("Home", "Ride", "Relay", "History", "Settings")
+    Surface(color = BgWhite, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(thickness = 1.dp, color = DividerGray)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                labels.forEachIndexed { idx, label ->
+                    val selected = selectedTab == idx
+                    val fg = if (selected) EmergencyOrange else TextPrimary
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) OrangeSoftBg else Color.Transparent)
+                            .clickable { onSelectTab(idx) }
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        when (idx) {
+                            0 -> NavHomeIcon(fg, size = 22.dp)
+                            1 -> NavMotorcycleIcon(fg, size = 22.dp)
+                            2 -> NavRelayNodesIcon(fg, size = 22.dp)
+                            3 -> NavHistoryIcon(fg, size = 22.dp)
+                            else -> NavSettingsIcon(fg, size = 22.dp)
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = fg,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Subtle topographic contour-line background used on the Home screen.
+ */
+@Composable
+fun ContourBackground(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = this.size.width
+        val h = this.size.height
+        val lineColor = Color(0xFFEDF1F5)
+        val stroke = Stroke(width = 2.5f)
+        for (i in 0..7) {
+            val offset = i * 44f
+            // Top-right contour arcs
+            val tr = Path().apply {
+                moveTo(w * 0.45f - offset * 0.3f, 0f)
+                cubicTo(w * 0.55f, h * 0.14f + offset * 0.35f, w * 0.85f - offset * 0.25f, h * 0.25f + offset * 0.2f, w, h * 0.28f + offset * 0.45f)
+            }
+            drawPath(tr, color = lineColor, style = stroke)
+            // Bottom-left contour arcs
+            val bl = Path().apply {
+                moveTo(0f, h * 0.45f + offset * 0.35f)
+                cubicTo(w * 0.24f + offset * 0.25f, h * 0.52f, w * 0.32f, h * 0.72f - offset * 0.15f, w * 0.58f, h)
+            }
+            drawPath(bl, color = lineColor, style = stroke)
+        }
+    }
+}
+
+/**
+ * Real-time bounded waveform line chart (zero fake/random noise).
+ */
+@Composable
+fun RealTimeWaveform(
+    samples: List<Float>,
+    maxAbsScale: Float,
+    lineColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.height(38.dp)) {
+        val w = size.width
+        val h = size.height
+        val midY = h / 2f
+        if (samples.size < 2) {
+            drawLine(lineColor.copy(alpha = 0.35f), Offset(0f, midY), Offset(w, midY), strokeWidth = 2.5f, cap = StrokeCap.Round)
+            return@Canvas
+        }
+        val scale = maxAbsScale.coerceAtLeast(0.1f)
+        val step = w / (samples.size - 1).coerceAtLeast(1)
+        val path = Path()
+        samples.forEachIndexed { idx, value ->
+            val norm = (value / scale).coerceIn(-1f, 1f)
+            val x = idx * step
+            val y = midY - norm * (midY * 0.88f)
+            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(
+            path,
+            color = lineColor,
+            style = Stroke(width = 4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }
 
@@ -84,9 +219,9 @@ fun SectionCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = SurfaceWhite,
-        shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, BorderGray)
+        color = BgWhite,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, BorderLight)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             if (title != null) {
@@ -105,34 +240,66 @@ fun SectionCard(
 }
 
 @Composable
+fun ExpandableSection(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    subtitle: String? = null,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = BgWhite,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, BorderLight)
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggle() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+                    if (subtitle != null) {
+                        Text(subtitle, fontSize = 12.sp, color = TextSecondary)
+                    }
+                }
+                ChevronIcon(color = TextSecondary, expanded = expanded)
+            }
+            if (expanded) {
+                HorizontalDivider(thickness = 1.dp, color = DividerGray)
+                Column(modifier = Modifier.padding(14.dp)) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun StatusBadge(label: String, isOk: Boolean, warn: Boolean = false) {
     val bg = when {
-        warn -> OrangeBg
-        isOk -> SafeGreenBg
+        warn -> OrangeSoftBg
+        isOk -> TealSoftBg
         else -> EmergencyRedBg
     }
     val fg = when {
-        warn -> OrangeHighlight
-        isOk -> SafeGreen
+        warn -> EmergencyOrange
+        isOk -> SuccessTeal
         else -> EmergencyRed
     }
-    Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+    Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .background(fg, CircleShape)
-            )
+            Box(modifier = Modifier.size(7.dp).background(fg, CircleShape))
             Spacer(Modifier.width(5.dp))
-            Text(
-                text = label,
-                color = fg,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text(label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -140,57 +307,32 @@ fun StatusBadge(label: String, isOk: Boolean, warn: Boolean = false) {
 @Composable
 fun KeyValueRow(key: String, value: String, valueColor: Color = TextPrimary) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(text = key, fontSize = 13.sp, color = TextSecondary)
-        Text(text = value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = valueColor)
+        Text(key, fontSize = 13.sp, color = TextSecondary)
+        Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = valueColor)
     }
 }
 
 @Composable
 fun SensorWaveform(samplesG: List<Float>, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(92.dp),
-        color = Color(0xFF0A162B),
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Canvas(modifier = Modifier.padding(8.dp)) {
-            val w = size.width
-            val h = size.height
-            val maxG = 8f
-            // Draw 1g and 3g reference lines
-            val y1g = h - (1f / maxG) * h
-            val y3g = h - (3f / maxG) * h
-            drawLine(Color(0xFF334155), Offset(0f, y1g), Offset(w, y1g), strokeWidth = 1f)
-            drawLine(Color(0xFFEA580C), Offset(0f, y3g), Offset(w, y3g), strokeWidth = 1.5f)
-
-            if (samplesG.size >= 2) {
-                val path = Path()
-                val step = w / (samplesG.size - 1).coerceAtLeast(1)
-                samplesG.forEachIndexed { idx, g ->
-                    val clamped = g.coerceIn(0f, maxG)
-                    val x = idx * step
-                    val y = h - (clamped / maxG) * h
-                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                drawPath(path, color = Color(0xFF38BDF8), style = Stroke(width = 3f))
-            }
-        }
-    }
+    RealTimeWaveform(
+        samples = samplesG.map { abs(it - 1f) },
+        maxAbsScale = 4f,
+        lineColor = SuccessTeal,
+        modifier = modifier.fillMaxWidth()
+    )
 }
 
 fun formatAlertStatusLabel(status: String): Pair<String, Color> = when (status) {
-    "acknowledged" -> "ACK BY BACKEND" to SafeGreen
-    "forwarded" -> "FORWARDED (AWAITING ACK)" to OrangeHighlight
-    "stored_on_relay" -> "STORED ON RELAY" to OrangeHighlight
-    "pending" -> "PENDING (LOCAL QUEUE)" to OrangeHighlight
-    "expired" -> "EXPIRED" to EmergencyRed
-    "cancelled_safe" -> "CANCELLED SAFE" to SafeGreen
-    else -> status.uppercase() to TextMuted
+    "acknowledged" -> "Delivered" to SuccessTeal
+    "forwarded" -> "Sent to volunteer" to EmergencyOrange
+    "stored_on_relay" -> "Stored on relay" to EmergencyOrange
+    "pending" -> "Queued offline" to EmergencyOrange
+    "expired" -> "Expired" to EmergencyRed
+    "cancelled_safe" -> "Cancelled safe" to SuccessTeal
+    "failed" -> "Delivery failed" to EmergencyRed
+    else -> status.replace("_", " ").replaceFirstChar { it.uppercase() } to TextMuted
 }
